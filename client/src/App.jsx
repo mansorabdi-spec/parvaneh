@@ -6,6 +6,7 @@ import ProtectedRoute from './lib/ProtectedRoute.jsx'
 import ProtectedLink from './lib/ProtectedLink.jsx'
 import DynamicNav from './lib/DynamicNav.jsx'
 import SitePopup from './components/SitePopup.jsx'
+import { safeLocalStorage } from './lib/safeStorage.js'
 import './styles.css'
 
 const Home = lazy(() => import('./pages/Home.jsx'))
@@ -71,7 +72,7 @@ export default function App() {
   const [token, setToken] = useState(null)
   const [user, setUser] = useState(null)
   const [companyName, setCompanyName] = useState(null)
-  const [theme, setTheme] = useState(localStorage.getItem('theme') || 'light')
+  const [theme, setTheme] = useState(safeLocalStorage.getItem('theme') || 'light')
 
   useEffect(() => {
     const t = initAuthFromStorage()
@@ -205,7 +206,7 @@ export default function App() {
   const toggleTheme = () => {
     const newTheme = theme === 'light' ? 'dark' : 'light'
     setTheme(newTheme)
-    localStorage.setItem('theme', newTheme)
+    safeLocalStorage.setItem('theme', newTheme)
   }
 
   useEffect(() => {

@@ -1,4 +1,5 @@
 import { getPool, sql } from '../lib/db.js';
+import { excludeCancelledLicenseSql } from '../lib/activeLicense.js';
 import { initializeWorkflow } from './workflow.controller.js';
 
 // ---------------- Sequence Counter Helper -----------------
@@ -212,9 +213,11 @@ export async function checkPendingRequestByVin(req, res, next) {
       FROM VehicleRequests vr
       INNER JOIN Vehicles v ON v.VehicleID = vr.VehicleID
       LEFT JOIN LookupValue lv ON lv.Id = vr.LicenseTypeId
+      LEFT JOIN LookupValue ot ON ot.Id = vr.OperationTypeId
       WHERE v.VIN = @VIN 
         AND LTRIM(RTRIM(v.RegistrarNationalCode)) = LTRIM(RTRIM(@RegistrarNationalCode))
         AND vr.Status IN ('Approved', 'Completed')
+        ${excludeCancelledLicenseSql}
     `;
     
     // Add license type filter

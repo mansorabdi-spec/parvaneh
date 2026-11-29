@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
 import { isAdminRoleName, viewerIsSuperAdminOnly } from '../lib/roleVisibility.js';
+import { safeLocalStorage, safeSessionStorage } from '../lib/safeStorage.js';
 import DateObject from 'react-date-object';
 import persian from 'react-date-object/calendars/persian';
 
@@ -36,7 +37,7 @@ const formatAmount = (value) => {
 
 function getIsAdmin() {
   try {
-    const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+    const token = safeLocalStorage.getItem('token') || safeSessionStorage.getItem('token');
     if (!token) return false;
     const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
     return (payload.role || payload.Role) === 'Admin';

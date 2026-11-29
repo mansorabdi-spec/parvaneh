@@ -234,9 +234,8 @@ router.post('/requests/:requestId/submit-corrections', authRequired, submitCorre
 router.post('/requests/:requestId/cancel', authRequired, acceptCancellationFile, startLicenseCancellation);
 router.get('/requests/:requestId/cancellation-file', authRequired, getCancellationAttachment);
 
-// The caller must be switched to the role assigned on the step.
-// Checking Users.Role here rejected superadmin users after they switched
-// into an operational role such as رییس اداره صدور پروانه.
+// Admin and superadmin may decide without switching role.
+// Other callers must be switched to the role assigned on the step.
 router.post('/steps/:stepId/decision', authRequired, makeDecision);
 
 router.post('/steps/:stepId/fix-deficiency', authRequired, fixDeficiency);

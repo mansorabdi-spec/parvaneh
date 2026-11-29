@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { paymentService } from '../services/paymentService';
+import { safeSessionStorage } from '../lib/safeStorage.js';
 
 export default function PaymentCallback() {
   const location = useLocation();
@@ -88,8 +89,8 @@ export default function PaymentCallback() {
         if (verification.success) {
           let renewalNotice = null
           try {
-            renewalNotice = JSON.parse(sessionStorage.getItem('exploitationRenewalNotice') || 'null')
-            if (renewalNotice) sessionStorage.removeItem('exploitationRenewalNotice')
+            renewalNotice = JSON.parse(safeSessionStorage.getItem('exploitationRenewalNotice') || 'null')
+            if (renewalNotice) safeSessionStorage.removeItem('exploitationRenewalNotice')
           } catch {}
           const licenseTrackingNo = renewalNotice?.trackingNo || orderId
           setStatus('success');

@@ -1,13 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { usePageAccess } from './usePageAccess';
 import ProtectedLink from './ProtectedLink';
+import { safeLocalStorage, safeSessionStorage } from './safeStorage.js';
 
 /**
- * Get current user's role from localStorage token
+ * Get current user's role from the stored token
  * @returns {Object} { primaryRole, roles, isSuperAdminOnly }
  */
 function getUserRoleInfo() {
-  const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+  const token = safeLocalStorage.getItem('token') || safeSessionStorage.getItem('token');
   if (!token) return { primaryRole: null, roles: [], isSuperAdminOnly: false };
 
   try {
@@ -16,8 +17,8 @@ function getUserRoleInfo() {
     const payload = JSON.parse(atob(base64));
     const primaryRole = payload.role || payload.Role;
     
-    // Get roles from localStorage cache
-    const rolesStr = localStorage.getItem('userRoles');
+    // Get roles from the stored cache
+    const rolesStr = safeLocalStorage.getItem('userRoles');
     const roles = rolesStr ? JSON.parse(rolesStr) : primaryRole ? [primaryRole] : [];
     
     const hasSuperAdmin = roles.includes('superadmin');

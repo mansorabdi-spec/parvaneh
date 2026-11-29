@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { safeLocalStorage } from './safeStorage.js'
 
 // Use environment variable for API base URL
 // In development: uses Vite proxy (/) or VITE_API_BASE_URL
@@ -22,7 +23,7 @@ api.interceptors.response.use(
       console.log('🔒 Token expired or invalid. Logging out automatically...')
       
       // Clear token from storage and axios headers
-      localStorage.removeItem('token')
+      safeLocalStorage.removeItem('token')
       delete api.defaults.headers.common['Authorization']
       
       // Dispatch custom event to notify components
@@ -39,10 +40,10 @@ api.interceptors.response.use(
 
 export function setAuthToken(token) {
   if (token) {
-    localStorage.setItem('token', token)
+    safeLocalStorage.setItem('token', token)
     api.defaults.headers.common['Authorization'] = `Bearer ${token}`
   } else {
-    localStorage.removeItem('token')
+    safeLocalStorage.removeItem('token')
     delete api.defaults.headers.common['Authorization']
   }
   
@@ -51,7 +52,7 @@ export function setAuthToken(token) {
 }
 
 export function initAuthFromStorage() {
-  const token = localStorage.getItem('token')
+  const token = safeLocalStorage.getItem('token')
   if (token) setAuthToken(token)
   return token
 }

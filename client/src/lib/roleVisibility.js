@@ -1,6 +1,8 @@
+import { safeLocalStorage, safeSessionStorage } from './safeStorage.js'
+
 function readTokenPayload() {
   try {
-    const token = localStorage.getItem('token') || sessionStorage.getItem('token')
+    const token = safeLocalStorage.getItem('token') || safeSessionStorage.getItem('token')
     if (!token) return null
     const base64Url = token.split('.')[1]
     const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/')

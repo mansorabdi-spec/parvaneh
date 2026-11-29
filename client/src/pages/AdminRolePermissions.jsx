@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { safeLocalStorage } from '../lib/safeStorage.js';
 
 export default function AdminRolePermissions() {
   const [roles, setRoles] = useState([]);
@@ -16,7 +17,7 @@ export default function AdminRolePermissions() {
     setLoading(true);
     setError('');
     try {
-      const token = localStorage.getItem('token');
+      const token = safeLocalStorage.getItem('token');
       
       // Fetch all pages
       const pagesRes = await fetch('/api/permissions/pages', {
@@ -51,7 +52,7 @@ export default function AdminRolePermissions() {
     setSuccess('');
     
     try {
-      const token = localStorage.getItem('token');
+      const token = safeLocalStorage.getItem('token');
       const res = await fetch(`/api/permissions/roles/${roleId}/pages/${pageId}`, {
         method: 'PUT',
         headers: {
@@ -105,7 +106,7 @@ export default function AdminRolePermissions() {
     setSuccess('');
     
     try {
-      const token = localStorage.getItem('token');
+      const token = safeLocalStorage.getItem('token');
       const permissionsArray = permissions.map(p => ({
         pageId: p.PageId,
         canAccess: p.CanAccess

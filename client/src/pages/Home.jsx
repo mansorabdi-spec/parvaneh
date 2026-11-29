@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { usePageAccess } from '../lib/usePageAccess';
+import { safeLocalStorage } from '../lib/safeStorage.js';
 
 // ✅ متغیر کنترل فعال/غیرفعال بودن پیام
 const ENABLE_NOTICE = false;   // false = پیام غیرفعال، true = فعال
 
 export default function Home() {
   const { hasAccess } = usePageAccess();
-  const token = localStorage.getItem('token');
+  const token = safeLocalStorage.getItem('token');
 
   // پیام اجباری (مقدار اولیه از متغیر بالایی)
   const [showNotice, setShowNotice] = useState(ENABLE_NOTICE);

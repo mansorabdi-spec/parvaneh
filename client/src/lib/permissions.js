@@ -1,3 +1,5 @@
+import { safeLocalStorage, safeSessionStorage } from './safeStorage.js'
+
 /**
  * Permission checking utilities
  * Uses the RolePermissions table to check user permissions
@@ -16,7 +18,7 @@ let currentUserRole = null;
 export function checkPermission(permissionKey, requireEdit = false) {
   try {
     // Get user from localStorage or sessionStorage
-    const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+    const token = safeLocalStorage.getItem('token') || safeSessionStorage.getItem('token');
     if (!token) return false;
 
     // Decode JWT to get user info (simple base64 decode)
@@ -53,7 +55,7 @@ export function checkPermission(permissionKey, requireEdit = false) {
 
     // If no cached permissions, try to load from sessionStorage
     const cacheKey = `permissions_${userRole}`;
-    const cachedPermissions = sessionStorage.getItem(cacheKey);
+    const cachedPermissions = safeSessionStorage.getItem(cacheKey);
     
     if (cachedPermissions) {
       permissionsCache = JSON.parse(cachedPermissions);
@@ -79,7 +81,7 @@ export function checkPermission(permissionKey, requireEdit = false) {
  */
 export async function loadUserPermissions() {
   try {
-    const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+    const token = safeLocalStorage.getItem('token') || safeSessionStorage.getItem('token');
     if (!token) return;
 
     // Decode JWT to get user info
@@ -112,7 +114,7 @@ export async function loadUserPermissions() {
       
       // Cache permissions in sessionStorage
       const cacheKey = `permissions_${userRole}`;
-      sessionStorage.setItem(cacheKey, JSON.stringify(rolePermissions));
+      safeSessionStorage.setItem(cacheKey, JSON.stringify(rolePermissions));
       
       // Also update global cache
       permissionsCache = rolePermissions;
@@ -129,10 +131,10 @@ export async function loadUserPermissions() {
  * Clear cached permissions (call on logout)
  */
 export function clearPermissions() {
-  // Clear all permission caches
-  Object.keys(sessionStorage).forEach(key => {
-    if (key.startsWith('permissions_')) {
-      sessionStorage.removeItem(key);
+  for (let i = safeSessionStorage.length - 1; i >= 0; i -= 1) {
+    const key = safeSessionStorage.key(i)
+    if (key && key.startsWith('permissions_')) {
+      safeSessionStorage.removeItem(key)
     }
-  });
+  }
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { api, normalizedApiBaseUrl } from '../lib/api.js'
 import { isAdminRoleName, viewerIsSuperAdminOnly } from '../lib/roleVisibility.js'
+import { safeLocalStorage } from '../lib/safeStorage.js'
 
 // Helper to convert English numbers to Persian
 const toFarsiNumber = (num) => {
@@ -129,7 +130,7 @@ export default function WorkflowRequestDetail() {
 
   const loadVehicleLabelImage = async (vehicleId) => {
     try {
-      const token = localStorage.getItem('token')
+      const token = safeLocalStorage.getItem('token')
       const response = await fetch(`/api/vehicle-labels/${vehicleId}/image`, {
         headers: {
           'Authorization': `Bearer ${token}`
@@ -334,14 +335,21 @@ export default function WorkflowRequestDetail() {
 
   const { request, permissions, person, personDocuments, vehicle, vehicleDocuments, discountDocuments, payments, residences, contacts, company, companyAddresses, companyContacts, companyDocuments } = data
   const currentStep = getCurrentStep()
+  const holdsWorkflowAdminRole = [currentUser?.Role, ...(currentUser?.Roles || [])].some((role) => {
+    const name = String(role || '').trim().toLowerCase()
+    return isAdminRoleName(role) || name === 'superadmin'
+  })
   const canActOnCurrentStep = Boolean(
     currentStep &&
-    currentUser?.Role &&
-    normalizeRoleName(currentUser.Role) === normalizeRoleName(currentStep.RoleName)
+    (holdsWorkflowAdminRole || (
+      currentUser?.Role &&
+      normalizeRoleName(currentUser.Role) === normalizeRoleName(currentStep.RoleName)
+    ))
   )
   
-  // Check if current user is a label specialist
-  const isLabelSpecialist = currentUser?.Role === 'کارشناس الصاق برچسب'
+  // Label specialists use the label-upload action. Admin and superadmin keep the
+  // standard approve / deficiency / reject actions for every pending step.
+  const isLabelSpecialist = currentUser?.Role === 'کارشناس الصاق برچسب' && !holdsWorkflowAdminRole
   
   // Debug logging
   console.log('🔍 Current User:', currentUser)
@@ -1281,7 +1289,7 @@ export default function WorkflowRequestDetail() {
                                   <button
                                     onClick={async () => {
                                       try {
-                                        const token = localStorage.getItem('token');
+                                        const token = safeLocalStorage.getItem('token');
                                         const response = await fetch(`${normalizedApiBaseUrl}/api/payments/offline/${p.Id}/attachment`, {
                                           headers: {
                                             'Authorization': `Bearer ${token}`

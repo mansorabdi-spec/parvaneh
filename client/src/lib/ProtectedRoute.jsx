@@ -1,6 +1,7 @@
 import React from 'react';
 import { Navigate } from 'react-router-dom';
 import { usePageAccess } from './usePageAccess';
+import { safeLocalStorage } from './safeStorage.js';
 
 /**
  * ProtectedRoute component that checks page access permissions
@@ -18,7 +19,7 @@ export default function ProtectedRoute({
   redirectTo = "/" 
 }) {
   const { hasAccess, loading, error } = usePageAccess();
-  const token = localStorage.getItem('token');
+  const token = safeLocalStorage.getItem('token');
   const requiredKeys = Array.isArray(pageKeys) && pageKeys.length > 0
     ? pageKeys
     : (pageKey ? [pageKey] : []);

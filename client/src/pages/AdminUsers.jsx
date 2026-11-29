@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { api } from '../lib/api.js'
 import { isAdminRoleName, viewerIsSuperAdminOnly } from '../lib/roleVisibility.js'
+import { safeLocalStorage } from '../lib/safeStorage.js'
 
 export default function AdminUsers() {
   const [users, setUsers] = useState([])
@@ -21,7 +22,7 @@ export default function AdminUsers() {
   useEffect(() => {
     const checkAdminRole = async () => {
       try {
-        const token = localStorage.getItem('token')
+        const token = safeLocalStorage.getItem('token')
         if (!token) {
           setCanEditRoles(false)
           return

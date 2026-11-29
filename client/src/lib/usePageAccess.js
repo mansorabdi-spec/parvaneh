@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { safeLocalStorage } from './safeStorage.js';
 
 /**
  * Hook to check if the current user has access to specific pages
@@ -8,19 +9,19 @@ export function usePageAccess() {
   const [accessiblePages, setAccessiblePages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [token, setToken] = useState(localStorage.getItem('token'));
+  const [token, setToken] = useState(safeLocalStorage.getItem('token'));
 
   // Listen for storage changes (when token is updated by role switch)
   useEffect(() => {
     const handleStorageChange = () => {
-      setToken(localStorage.getItem('token'));
+      setToken(safeLocalStorage.getItem('token'));
     };
 
     window.addEventListener('storage', handleStorageChange);
     
     // Also listen for custom event when token changes in same tab
     const handleTokenChange = () => {
-      setToken(localStorage.getItem('token'));
+      setToken(safeLocalStorage.getItem('token'));
     };
     window.addEventListener('tokenChanged', handleTokenChange);
 

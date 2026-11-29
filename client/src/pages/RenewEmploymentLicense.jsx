@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { safeLocalStorage } from '../lib/safeStorage.js'
 import ManualDateInput from '../components/ManualDateInput'
 
 export default function RenewEmploymentLicense({ user }) {
@@ -843,7 +844,7 @@ export default function RenewEmploymentLicense({ user }) {
       }
       
       // Redirect back to inbox or admin requests page
-      const currentUser = JSON.parse(localStorage.getItem('user') || '{}')
+      const currentUser = JSON.parse(safeLocalStorage.getItem('user') || '{}')
       if (currentUser.Role === 'Admin') {
         navigate('/admin/workflow/requests')
       } else {

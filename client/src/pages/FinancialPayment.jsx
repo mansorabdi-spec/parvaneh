@@ -7,6 +7,7 @@ import { paymentService } from '../services/paymentService';
 import { toast } from 'react-toastify';
 import { formatNumber, parseNumberLike } from '../lib/number';
 import { normalizeDigits } from '../lib/string';
+import { safeLocalStorage } from '../lib/safeStorage.js';
  
 import DatePicker from 'react-multi-date-picker';
 import persian from 'react-date-object/calendars/persian';
@@ -2182,7 +2183,7 @@ export default function FinancialPayment() {
                           <button 
                             onClick={async () => {
                               try {
-                                const token = localStorage.getItem('token');
+                                const token = safeLocalStorage.getItem('token');
                                 const response = await fetch(`${normalizedApiBaseUrl}/api/payments/offline/${p.Id}/attachment`, {
                                   headers: {
                                     'Authorization': `Bearer ${token}`
@@ -2366,7 +2367,7 @@ export default function FinancialPayment() {
                               <button
                                 onClick={async () => {
                                   try {
-                                    const token = localStorage.getItem('token');
+                                    const token = safeLocalStorage.getItem('token');
                                     const response = await fetch(`${normalizedApiBaseUrl}/api/payments/offline/${p.Id}/attachment`, {
                                       headers: { 'Authorization': `Bearer ${token}` }
                                     });
