@@ -3,7 +3,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import Joi from 'joi';
 import { getPool, sql } from '../lib/db.js';
+import { excludeCancelledLicenseSql } from '../lib/activeLicense.js';
 import { ensureOnlinePaymentChannel } from '../lib/ensureOnlinePaymentChannel.js';
+import { ensureOfflinePayType } from '../lib/ensureOfflinePayType.js';
 import { logLicenseHistory, calculateExpiryDate } from '../utils/licenseHistoryLogger.js';
 import { logLicenseRenewal } from '../utils/licenseRenewalLogger.js';
 import { getCurrentShamsiDate, addOneYearShamsi, shamsiToGregorian, gregorianToShamsi } from '../utils/shamsiDateUtils.js';
@@ -14,6 +16,14 @@ function normalizeRoleName(value) {
     .replace(/\u200c/g, '')
     .replace(/\u064a/g, '\u06cc')
     .replace(/\u0643/g, '\u06a9');
+}
+
+function isWorkflowAdmin(user) {
+  const names = [user?.role, ...(Array.isArray(user?.roles) ? user.roles : [])]
+  return names.some((role) => {
+    const name = String(role || '').trim().toLowerCase()
+    return name === 'admin' || name === 'superadmin'
+  })
 }
 
 // Public endpoint to verify license by tracking number (no authentication required)
@@ -965,6 +975,7 @@ export async function getRequestDetail(req, res, next) {
     if (permissions['view_payments']?.canView || isOwner || isApproved) {
       // Online payments
       await ensureOnlinePaymentChannel(pool);
+      await ensureOfflinePayType(pool);
       const onlinePaymentsResult = await pool.request()
         .input('RequestID', sql.BigInt, requestId)
         .query(`
@@ -985,7 +996,7 @@ export async function getRequestDetail(req, res, next) {
           SELECT 
             Id, VehicleID, TrackingNo, Amount, PayDate, ReceiptNo, 
             Description, BankName, BranchName, AttachmentFileName, 
-            AttachmentContentType, UserId, RequestID, CreatedAt,
+            AttachmentContentType, UserId, RequestID, CreatedAt, PayType,
             'Offline' AS PaymentType
           FROM OfflinePayment
           WHERE RequestID = @RequestID
@@ -1146,9 +1157,10 @@ export async function makeDecision(req, res, next) {
         return res.status(404).json({ message: 'Workflow step not found' });
       }
       
-      // Decide only while acting as the role this step is waiting for.
-      // Possession of other roles, including the primary role, is not enough.
-      if (!activeRole || activeRole !== normalizeRoleName(step.RoleName)) {
+      // Admin and superadmin can decide the pending step without switching role.
+      // Other users must be acting as the role this step is waiting for.
+      const actingAsStepRole = activeRole && activeRole === normalizeRoleName(step.RoleName)
+      if (!isWorkflowAdmin(req.user) && !actingAsStepRole) {
         console.warn(`Decision denied for user ${userId}: activeRole="${req.user.role}" stepRole="${step.RoleName}"`);
         await tx.rollback();
         return res.status(403).json({ message: 'You do not have permission for this step' });
@@ -1623,8 +1635,9 @@ export async function fixDeficiency(req, res, next) {
         return res.status(404).json({ message: 'Workflow step not found' });
       }
       
-      // Check if user has permission (role matches)
-      if (!userRoles.includes(currentStep.RoleName)) {
+      // Admin and superadmin can return the pending step for correction
+      // without switching into that step's role.
+      if (!isWorkflowAdmin(req.user) && !userRoles.includes(currentStep.RoleName)) {
         await tx.rollback();
         return res.status(403).json({ message: 'You do not have permission for this step' });
       }
@@ -3296,8 +3309,10 @@ export async function checkExistingExploitationLicense(req, res, next) {
         FROM VehicleRequests vr
         INNER JOIN CompanyInfo ci ON vr.NationalCode = ci.NationalCode
         LEFT JOIN LookupValue lt ON vr.LicenseTypeId = lt.Id
+        LEFT JOIN LookupValue ot ON ot.Id = vr.OperationTypeId
         WHERE ci.NationalId = @NationalId
           AND vr.LicenseTypeId = 68
+          ${excludeCancelledLicenseSql}
         ORDER BY vr.CreatedAt DESC
       `);
     

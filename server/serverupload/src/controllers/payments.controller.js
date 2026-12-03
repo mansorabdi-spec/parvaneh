@@ -2,6 +2,7 @@ import Joi from 'joi';
 import axios from 'axios';
 import { getPool, sql } from '../lib/db.js';
 import { ensureOnlinePaymentChannel } from '../lib/ensureOnlinePaymentChannel.js';
+import { ensureOfflinePayType } from '../lib/ensureOfflinePayType.js';
 import { initializeWorkflow } from './workflow.controller.js';
 
 const PAYABLE_REQUEST_STATUSES = ['Pending', 'AwaitingPayment'];
@@ -146,7 +147,8 @@ const offlineCreateSchema = Joi.object({
   branchName: Joi.string().allow('', null).optional(),
   attachmentBase64: Joi.string().allow('', null).optional(),
   attachmentFileName: Joi.string().allow('', null).optional(),
-  attachmentContentType: Joi.string().allow('', null).optional()
+  attachmentContentType: Joi.string().allow('', null).optional(),
+  payType: Joi.string().valid('پوز', 'غیر از پوز').required()
 });
 
 export async function createOfflinePayment(req, res, next) {
@@ -156,6 +158,7 @@ export async function createOfflinePayment(req, res, next) {
 
     const userId = req.user?.id || null;
     const pool = await getPool();
+    await ensureOfflinePayType(pool);
     
     // Convert base64 to binary if attachment is provided
     let attachmentBinary = null;
@@ -196,17 +199,18 @@ export async function createOfflinePayment(req, res, next) {
       .input('AttachmentContentType', sql.NVarChar(100), value.attachmentContentType ?? null)
       .input('UserId', sql.BigInt, userId)
       .input('RequestID', sql.BigInt, requestId)
+      .input('PayType', sql.NVarChar(50), value.payType)
       .query(`INSERT INTO OfflinePayment(
                 VehicleID, TrackingNo, Amount, CalculatedAmount, PayDate, ReceiptNo, Description,
-                BankName, BranchName, AttachmentBinary, AttachmentFileName, AttachmentContentType, UserId, RequestID, CreatedAt
+                BankName, BranchName, AttachmentBinary, AttachmentFileName, AttachmentContentType, UserId, RequestID, PayType, CreatedAt
               )
               OUTPUT INSERTED.Id, INSERTED.VehicleID, INSERTED.TrackingNo, INSERTED.Amount, INSERTED.CalculatedAmount,
                      INSERTED.PayDate, INSERTED.ReceiptNo, INSERTED.Description, INSERTED.BankName,
                      INSERTED.BranchName, INSERTED.AttachmentFileName, INSERTED.AttachmentContentType,
-                     INSERTED.UserId, INSERTED.RequestID, INSERTED.CreatedAt
+                     INSERTED.UserId, INSERTED.RequestID, INSERTED.PayType, INSERTED.CreatedAt
               VALUES(
                 @VehicleID, @TrackingNo, @Amount, @CalculatedAmount, @PayDate, @ReceiptNo, @Description,
-                @BankName, @BranchName, @AttachmentBinary, @AttachmentFileName, @AttachmentContentType, @UserId, @RequestID, SYSUTCDATETIME()
+                @BankName, @BranchName, @AttachmentBinary, @AttachmentFileName, @AttachmentContentType, @UserId, @RequestID, @PayType, SYSUTCDATETIME()
               )`);
     
     // Activate workflow after successful offline payment
@@ -333,10 +337,11 @@ export async function listOfflinePayments(req, res, next) {
       if (!requestId) return res.status(400).json({ message: 'Invalid requestId' });
       
       const pool = await getPool();
+      await ensureOfflinePayType(pool);
       const r = await pool.request()
         .input('RequestID', sql.BigInt, requestId)
         .query(`SELECT Id, VehicleID, TrackingNo, Amount, PayDate, ReceiptNo, Description,
-                       BankName, BranchName, AttachmentFileName, AttachmentContentType, UserId, RequestID, CreatedAt
+                       BankName, BranchName, AttachmentFileName, AttachmentContentType, UserId, RequestID, PayType, CreatedAt
                 FROM OfflinePayment
                 WHERE RequestID=@RequestID
                 ORDER BY CreatedAt DESC, Id DESC`);
@@ -348,11 +353,12 @@ export async function listOfflinePayments(req, res, next) {
     if (error) return res.status(400).json({ message: error.message });
 
     const pool = await getPool();
+    await ensureOfflinePayType(pool);
     const r = await pool.request()
       .input('VehicleID', sql.BigInt, value.vehicleId)
       .input('TrackingNo', sql.NVarChar(30), value.trackingNo)
       .query(`SELECT Id, VehicleID, TrackingNo, Amount, PayDate, ReceiptNo, Description,
-                     BankName, BranchName, AttachmentFileName, AttachmentContentType, UserId, RequestID, CreatedAt
+                     BankName, BranchName, AttachmentFileName, AttachmentContentType, UserId, RequestID, PayType, CreatedAt
               FROM OfflinePayment
               WHERE VehicleID=@VehicleID AND TrackingNo=@TrackingNo
               ORDER BY PayDate DESC, Id DESC`);

@@ -1260,6 +1260,7 @@ export default function WorkflowRequestDetail() {
                             <th style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>تاریخ پرداخت</th>
                             <th style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>بانک/شعبه</th>
                             <th style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>توضیحات</th>
+                            <th style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>نوع پرداخت</th>
                             <th style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>فیش</th>
                             {currentUser?.Role === 'کارشناس مالی' && (
                               <th style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>عملیات</th>
@@ -1283,6 +1284,9 @@ export default function WorkflowRequestDetail() {
                               </td>
                               <td style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center', fontSize: '13px' }}>
                                 {p.Description || '-'}
+                              </td>
+                              <td style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>
+                                {p.PayType || '-'}
                               </td>
                               <td style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>
                                 {p.AttachmentFileName ? (

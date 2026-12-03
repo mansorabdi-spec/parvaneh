@@ -1054,6 +1054,7 @@ export default function FinancialPayment() {
     receiptNo: '',
     payDate: '',
     description: '',
+    payType: '',
     bankName: '',
     branchName: '',
     imageBase64: '',
@@ -1123,8 +1124,9 @@ export default function FinancialPayment() {
     const errs = {};
     const amt = parseNumberLike(offlineForm.amount);
     if (amt == null || amt <= 0) errs.amount = 'مبلغ نباید خالی باشد';
-    if (!offlineForm.receiptNo?.trim()) errs.receiptNo = 'شماره رسید نباید خالی باشد';
+    if (!offlineForm.receiptNo?.trim()) errs.receiptNo = 'شماره رسید یا کد پیگیری نباید خالی باشد';
     if (!offlineForm.payDate) errs.payDate = 'تاریخ پرداخت را انتخاب کنید';
+    if (!offlineForm.payType) errs.payType = 'نوع پرداخت را انتخاب کنید';
     if (!offlineForm.imageBase64) errs.image = 'بارگذاری تصویر فیش الزامی است';
     setOfflineErrors(errs);
     return Object.keys(errs).length === 0;
@@ -1255,6 +1257,7 @@ export default function FinancialPayment() {
         payDate: payDateIso, // Converted to Gregorian ISO format
         receiptNo: (offlineForm.receiptNo || '').trim(),
         description: offlineForm.description || null,
+        payType: offlineForm.payType,
         bankName: offlineForm.bankName || null,
         branchName: offlineForm.branchName || null,
         attachmentBase64: offlineForm.imageBase64 || null,
@@ -1350,6 +1353,7 @@ export default function FinancialPayment() {
       receiptNo: '',
       payDate: '',
       description: '',
+      payType: '',
       bankName: '',
       branchName: '',
       imageBase64: '',
@@ -1407,6 +1411,7 @@ export default function FinancialPayment() {
 بانک: ${payment.BankName || '—'}
 شعبه: ${payment.BranchName || '—'}
 توضیحات: ${payment.Description || '—'}
+نوع پرداخت: ${payment.PayType || '—'}
     `.trim();
     
     alert(`اطلاعات فیش بانکی:\n\n${details}\n\nبرای ویرایش، لطفاً فیش فعلی را حذف کرده و فیش جدید را ثبت نمایید.`);
@@ -1972,8 +1977,8 @@ export default function FinancialPayment() {
                          value={offlineForm.amount} onChange={onChangeOffline('amount')} placeholder="مثال: 8,450,000" />
                   {offlineErrors.amount && <div className="invalid-feedback">{offlineErrors.amount}</div>}
                 </div>
-                <div className="col-sm-3">
-                  <label className="form-label">شماره رسید</label>
+                <div className="col-12">
+                  <label className="form-label">شماره رسید یا کد پیگیری (تمام اعداد و حروف به صورت کامل نوشته شود، در غیر اینصورت تایید نخواهد شد)</label>
                   <input type="text" className={`form-control ${offlineErrors.receiptNo ? 'is-invalid':''}`}
                          value={offlineForm.receiptNo} onChange={onChangeOffline('receiptNo')} />
                   {offlineErrors.receiptNo && <div className="invalid-feedback">{offlineErrors.receiptNo}</div>}
@@ -2029,6 +2034,39 @@ export default function FinancialPayment() {
                 <div className="col-sm-6">
                   <label className="form-label">توضیحات</label>
                   <textarea className="form-control" rows={2} value={offlineForm.description} onChange={onChangeOffline('description')} />
+                </div>
+                <div className="col-12">
+                  <div className="form-label mb-2">نوع پرداخت <span className="text-danger">*</span></div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 28 }} role="radiogroup" aria-label="نوع پرداخت">
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, margin: 0, width: 'auto', cursor: 'pointer', color: '#222' }}>
+                      <input
+                        type="radio"
+                        name="offlinePayType"
+                        value="پوز"
+                        checked={offlineForm.payType === 'پوز'}
+                        onChange={onChangeOffline('payType')}
+                        style={{ width: '16px', height: '16px', margin: 0, padding: 0, flex: '0 0 auto' }}
+                      />
+                      <span>پوز</span>
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, margin: 0, width: 'auto', cursor: 'pointer', color: '#222' }}>
+                      <input
+                        type="radio"
+                        name="offlinePayType"
+                        value="غیر از پوز"
+                        checked={offlineForm.payType === 'غیر از پوز'}
+                        onChange={onChangeOffline('payType')}
+                        style={{ width: '16px', height: '16px', margin: 0, padding: 0, flex: '0 0 auto' }}
+                      />
+                      <span>غیر از پوز (پایا ، ساتنا ، ...)</span>
+                    </label>
+                  </div>
+                  {offlineErrors.payType && (
+                    <div className="invalid-feedback d-block text-end">
+                      <i className="bi bi-exclamation-circle me-1"></i>
+                      {offlineErrors.payType}
+                    </div>
+                  )}
                 </div>
                 <div className="col-md-6">
                   <label className="form-label">بارگذاری تصویر فیش <span className="text-danger">*</span> <small className="text-muted">(حداکثر ۲ مگابایت)</small></label>
@@ -2105,6 +2143,7 @@ export default function FinancialPayment() {
                         receiptNo: '', 
                         payDate: '', 
                         description: '', 
+                        payType: '',
                         bankName: '', 
                         branchName: '', 
                         imageBase64: '',
@@ -2135,16 +2174,17 @@ export default function FinancialPayment() {
                       <th>مبلغ</th>
                       <th>بانک/شعبه</th>
                       <th>توضیحات</th>
+                      <th>نوع پرداخت</th>
                       <th>فیش</th>
                       {showPaymentManageActions && <th>عملیات</th>}
                     </tr>
                   </thead>
                   <tbody>
                     {offlineLoading && (
-                      <tr><td colSpan={showPaymentManageActions ? 7 : 6} className="text-center">در حال بارگذاری...</td></tr>
+                      <tr><td colSpan={showPaymentManageActions ? 8 : 7} className="text-center">در حال بارگذاری...</td></tr>
                     )}
                     {!offlineLoading && offlinePayments?.length === 0 && (
-                      <tr><td colSpan={showPaymentManageActions ? 7 : 6} className="text-center text-muted">رکوردی ثبت نشده است</td></tr>
+                      <tr><td colSpan={showPaymentManageActions ? 8 : 7} className="text-center text-muted">رکوردی ثبت نشده است</td></tr>
                     )}
                     {!offlineLoading && offlinePayments?.map((p) => (
                       <tr key={p.Id}>
@@ -2179,6 +2219,7 @@ export default function FinancialPayment() {
                         <td>{(p.Amount||0).toLocaleString('fa-IR')}</td>
                         <td>{[p.BankName, p.BranchName].filter(Boolean).join(' / ') || '—'}</td>
                         <td style={{maxWidth:240}}>{p.Description || '—'}</td>
+                        <td>{p.PayType || '—'}</td>
                         <td>{p.AttachmentFileName ? (
                           <button 
                             onClick={async () => {
@@ -2337,6 +2378,7 @@ export default function FinancialPayment() {
                         <th style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>تاریخ پرداخت</th>
                         <th style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>بانک/شعبه</th>
                         <th style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>توضیحات</th>
+                        <th style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>نوع پرداخت</th>
                         <th style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>فیش</th>
                         {showPaymentManageActions && (
                           <th style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>عملیات</th>
@@ -2361,6 +2403,9 @@ export default function FinancialPayment() {
                           </td>
                           <td style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center', fontSize: '13px' }}>
                             {p.Description || '—'}
+                          </td>
+                          <td style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>
+                            {p.PayType || '—'}
                           </td>
                           <td style={{ border: '1px solid #d1d5db', padding: '10px', textAlign: 'center' }}>
                             {p.AttachmentFileName ? (

@@ -5,6 +5,7 @@ import Joi from 'joi';
 import { getPool, sql } from '../lib/db.js';
 import { excludeCancelledLicenseSql } from '../lib/activeLicense.js';
 import { ensureOnlinePaymentChannel } from '../lib/ensureOnlinePaymentChannel.js';
+import { ensureOfflinePayType } from '../lib/ensureOfflinePayType.js';
 import { logLicenseHistory, calculateExpiryDate } from '../utils/licenseHistoryLogger.js';
 import { logLicenseRenewal } from '../utils/licenseRenewalLogger.js';
 import { getCurrentShamsiDate, addOneYearShamsi, shamsiToGregorian, gregorianToShamsi } from '../utils/shamsiDateUtils.js';
@@ -974,6 +975,7 @@ export async function getRequestDetail(req, res, next) {
     if (permissions['view_payments']?.canView || isOwner || isApproved) {
       // Online payments
       await ensureOnlinePaymentChannel(pool);
+      await ensureOfflinePayType(pool);
       const onlinePaymentsResult = await pool.request()
         .input('RequestID', sql.BigInt, requestId)
         .query(`
@@ -994,7 +996,7 @@ export async function getRequestDetail(req, res, next) {
           SELECT 
             Id, VehicleID, TrackingNo, Amount, PayDate, ReceiptNo, 
             Description, BankName, BranchName, AttachmentFileName, 
-            AttachmentContentType, UserId, RequestID, CreatedAt,
+            AttachmentContentType, UserId, RequestID, CreatedAt, PayType,
             'Offline' AS PaymentType
           FROM OfflinePayment
           WHERE RequestID = @RequestID
