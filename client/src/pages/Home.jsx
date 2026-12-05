@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { api } from '../lib/api.js';
 import { usePageAccess } from '../lib/usePageAccess';
 import { safeLocalStorage } from '../lib/safeStorage.js';
 
@@ -12,6 +13,19 @@ export default function Home() {
 
   // پیام اجباری (مقدار اولیه از متغیر بالایی)
   const [showNotice, setShowNotice] = useState(ENABLE_NOTICE);
+  const [facilitatedEnabled, setFacilitatedEnabled] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get('/api/site-settings/facilitated-issuance')
+      .then(({ data }) => {
+        if (!cancelled) setFacilitatedEnabled(data?.enabled === true);
+      })
+      .catch(() => {
+        if (!cancelled) setFacilitatedEnabled(false);
+      });
+    return () => { cancelled = true; };
+  }, []);
 
   return (
     <div
@@ -169,7 +183,7 @@ export default function Home() {
           </Link>
         </div>
 
-        <div
+        {facilitatedEnabled && <div
           style={{
             display: 'grid',
             gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
@@ -217,7 +231,7 @@ export default function Home() {
               </p>
             </div>
           </Link>
-        </div>
+        </div>}
 
         <div
           style={{
