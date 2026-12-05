@@ -21,6 +21,8 @@ export default function AdminSiteSettings() {
   const [posBridge, setPosBridge] = useState(false);
   const [posOnline, setPosOnline] = useState(true);
   const [posSeen, setPosSeen] = useState(null);
+  const [posDevices, setPosDevices] = useState([]);
+  const [selectedDeviceNo, setSelectedDeviceNo] = useState(null);
   const [pairCode, setPairCode] = useState('');
   const [posBusy, setPosBusy] = useState(false);
   const [posNote, setPosNote] = useState('');
@@ -50,13 +52,29 @@ export default function AdminSiteSettings() {
     }
     try {
       const { data: pos } = await api.get('/api/site-settings/pos');
-      setPosHost(pos.host || '');
-      setPosPort(pos.port ? String(pos.port) : '');
-      setPosPaired(Boolean(pos.paired));
+      const devices = Array.isArray(pos.devices) ? pos.devices : [];
+      setPosDevices(devices);
       setPosBridge(Boolean(pos.bridge));
-      setPosOnline(pos.online !== false);
-      setPosSeen(pos.lastSeen || null);
       setBridgeKeyReady(Boolean(pos.bridgeKeyReady));
+      const current = devices.find((device) => device.deviceNo === selectedDeviceNo)
+        || devices.find((device) => device.deviceNo === 1)
+        || devices[0]
+        || null;
+      if (current) {
+        setSelectedDeviceNo(current.deviceNo);
+        setPosHost(current.host || '');
+        setPosPort(current.port ? String(current.port) : '');
+        setPosPaired(Boolean(current.paired));
+        setPosOnline(Boolean(current.online));
+        setPosSeen(current.lastSeen || null);
+      } else {
+        setSelectedDeviceNo(null);
+        setPosHost(pos.host || '');
+        setPosPort(pos.port ? String(pos.port) : '');
+        setPosPaired(Boolean(pos.paired));
+        setPosOnline(pos.online !== false);
+        setPosSeen(pos.lastSeen || null);
+      }
     } catch (e) {
       setPosNote(e?.response?.data?.message || 'خواندن تنظیم دستگاه پوز انجام نشد');
     } finally {
@@ -71,11 +89,13 @@ export default function AdminSiteSettings() {
       const { data } = await api.put('/api/site-settings/pos', {
         host: posHost.trim(),
         port: Number(posPort),
+        ...(selectedDeviceNo ? { deviceNo: selectedDeviceNo } : {}),
       });
       setPosHost(data.host || posHost);
       setPosPort(String(data.port || posPort));
       setPosPaired(Boolean(data.paired));
       setPosNote(data.message || 'آدرس کارتخوان ذخیره شد');
+      await refreshPosDevices(selectedDeviceNo);
     } catch (e) {
       setPosNote(e?.response?.data?.message || 'ذخیرهٔ آدرس کارتخوان انجام نشد');
     } finally {
@@ -87,7 +107,9 @@ export default function AdminSiteSettings() {
     setPosBusy(true);
     setPosNote('');
     try {
-      const { data } = await api.post('/api/site-settings/pos/pair', {});
+      const { data } = await api.post('/api/site-settings/pos/pair', {
+        ...(selectedDeviceNo ? { deviceNo: selectedDeviceNo } : {}),
+      });
       setPosNote(data.message || 'کد روی کارتخوان را وارد کنید');
     } catch (e) {
       setPosNote(e?.response?.data?.message || 'ارتباط با کارتخوان برای گرفتن کد برقرار نشد');
@@ -137,10 +159,14 @@ export default function AdminSiteSettings() {
     setPosBusy(true);
     setPosNote('');
     try {
-      const { data } = await api.post('/api/site-settings/pos/pair/confirm', { code: pairCode });
+      const { data } = await api.post('/api/site-settings/pos/pair/confirm', {
+        code: pairCode,
+        ...(selectedDeviceNo ? { deviceNo: selectedDeviceNo } : {}),
+      });
       if (data.ok) {
         setPosPaired(true);
         setPairCode('');
+        await refreshPosDevices(selectedDeviceNo);
       }
       setPosNote(data.message || 'جفت‌سازی انجام نشد');
     } catch (e) {
@@ -148,6 +174,29 @@ export default function AdminSiteSettings() {
     } finally {
       setPosBusy(false);
     }
+  }
+
+  async function refreshPosDevices(preferNo = selectedDeviceNo) {
+    const { data: pos } = await api.get('/api/site-settings/pos');
+    const devices = Array.isArray(pos.devices) ? pos.devices : [];
+    setPosDevices(devices);
+    setPosBridge(Boolean(pos.bridge));
+    const current = devices.find((device) => device.deviceNo === preferNo) || null;
+    if (!current) return;
+    setPosPaired(Boolean(current.paired));
+    setPosOnline(Boolean(current.online));
+    setPosSeen(current.lastSeen || null);
+  }
+
+  function chooseDevice(device) {
+    setSelectedDeviceNo(device.deviceNo);
+    setPosHost(device.host || '');
+    setPosPort(device.port ? String(device.port) : '');
+    setPosPaired(Boolean(device.paired));
+    setPosOnline(Boolean(device.online));
+    setPosSeen(device.lastSeen || null);
+    setPairCode('');
+    setPosNote('');
   }
 
   useEffect(() => {
@@ -488,23 +537,77 @@ export default function AdminSiteSettings() {
             }}
           >
             دستگاه پوز
-            <span style={{ marginRight: 10, fontSize: '0.9rem', color: posPaired ? '#15803d' : '#c2410c' }}>
-              {posPaired ? 'جفت شده' : 'جفت نشده'}
-            </span>
+            {!posBridge && (
+              <span style={{ marginRight: 10, fontSize: '0.9rem', color: posPaired ? '#15803d' : '#c2410c' }}>
+                {posPaired ? 'جفت شده' : 'جفت نشده'}
+              </span>
+            )}
           </h3>
           <p style={{ marginTop: 0, color: '#475569', lineHeight: 1.8, fontSize: '0.92rem' }}>
             {posBridge
-              ? 'رایانه کیوسک بین سامانه و کارتخوان قرار دارد. آدرس و رمز جفت‌سازی روی همان رایانه می‌ماند. آن رایانه باید روشن باشد و با کارتخوان در یک شبکه باشد.'
+              ? 'هر رایانه‌ای که start.bat روی آن روشن است یک شماره کارتخوان دارد. پرداخت از مرورگر همان رایانه فقط به همان شماره می‌رود. نام کاربری ملاک نیست.'
               : 'سامانه مستقیم به کارتخوان وصل می‌شود. آدرس و رمز جفت‌سازی روی سرور سامانه می‌ماند.'}
           </p>
-          <p style={{ marginTop: 0, color: posBridge && !posOnline ? '#c2410c' : '#166534', lineHeight: 1.8, fontSize: '0.92rem' }}>
-            {posBridge
-              ? (posOnline ? 'اتصال رایانه کیوسک برقرار است.' : 'اتصال رایانه کیوسک قطع است.')
-              : 'ارسال مبلغ از خود سرور انجام می‌شود.'}
-          </p>
-          {posBridge && posSeen && (
-            <p style={{ marginTop: 0, color: '#475569', fontSize: '0.9rem' }}>
-              {`آخرین ارتباط: ${new Date(posSeen).toLocaleString('fa-IR')}`}
+          {posBridge && (
+            <div style={{ marginBottom: 14 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <span style={{ color: '#1e3a5f', fontWeight: 700 }}>رایانه‌های وصل‌شده</span>
+                <button
+                  type="button"
+                  onClick={() => refreshPosDevices(selectedDeviceNo).catch(() => setPosNote('تازه‌سازی فهرست انجام نشد'))}
+                  style={{ border: '1px solid #cbd5e1', background: '#fff', borderRadius: 8, padding: '6px 10px', cursor: 'pointer' }}
+                >
+                  تازه‌سازی فهرست
+                </button>
+              </div>
+              {posDevices.length === 0 ? (
+                <p style={{ marginTop: 0, color: '#c2410c', lineHeight: 1.8, fontSize: '0.92rem' }}>
+                  هنوز رایانه‌ای به سامانه وصل نشده است. روی هر رایانه شماره و آی‌پی را در فایل تنظیم بنویسید و start.bat را اجرا کنید.
+                </p>
+              ) : (
+                <div style={{ display: 'grid', gap: 8 }}>
+                  {posDevices.map((device) => {
+                    const selected = device.deviceNo === selectedDeviceNo
+                    return (
+                      <button
+                        key={device.deviceNo}
+                        type="button"
+                        onClick={() => chooseDevice(device)}
+                        style={{
+                          textAlign: 'right',
+                          padding: '10px 12px',
+                          borderRadius: 8,
+                          border: selected ? '2px solid #1d4ed8' : '1px solid #e5e7eb',
+                          background: selected ? '#eff6ff' : '#fff',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontWeight: 700, color: '#1e3a5f' }}>
+                          <span>{`کارتخوان شماره ${device.deviceNo}`}</span>
+                          <span style={{ color: device.online ? '#15803d' : '#c2410c', fontWeight: 600 }}>
+                            {device.online ? 'وصل' : 'قطع'}
+                          </span>
+                        </div>
+                        <div style={{ marginTop: 4, color: '#475569', fontSize: '0.88rem' }}>
+                          {`${device.host || 'بدون آی‌پی'}${device.port ? `:${device.port}` : ''} · ${device.paired ? 'جفت شده' : 'جفت نشده'}`}
+                          {device.lastSeen ? ` · ${new Date(device.lastSeen).toLocaleString('fa-IR')}` : ''}
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+          {!posBridge && (
+            <p style={{ marginTop: 0, color: '#166534', lineHeight: 1.8, fontSize: '0.92rem' }}>
+              ارسال مبلغ از خود سرور انجام می‌شود.
+            </p>
+          )}
+          {posBridge && selectedDeviceNo && (
+            <p style={{ marginTop: 0, color: posOnline ? '#166534' : '#c2410c', lineHeight: 1.8, fontSize: '0.92rem' }}>
+              {`تنظیم کارتخوان شماره ${selectedDeviceNo}. ${posOnline ? 'این رایانه وصل است.' : 'این رایانه قطع است.'} ${posPaired ? 'جفت شده است.' : 'هنوز جفت نشده است.'}`}
+              {posSeen ? ` آخرین ارتباط: ${new Date(posSeen).toLocaleString('fa-IR')}` : ''}
             </p>
           )}
           <p dir="ltr" style={{ marginTop: 0, textAlign: 'left', color: '#64748b', fontSize: '0.85rem' }}>
@@ -529,7 +632,7 @@ export default function AdminSiteSettings() {
           </div>
           <button
             type="button"
-            disabled={posBusy}
+            disabled={posBusy || (posBridge && !selectedDeviceNo)}
             onClick={savePosDevice}
             className="btn btn-green"
             style={{ width: '100%', marginBottom: 8, padding: '10px', fontWeight: 700 }}
@@ -539,7 +642,7 @@ export default function AdminSiteSettings() {
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
-              disabled={posBusy}
+              disabled={posBusy || (posBridge && !selectedDeviceNo)}
               onClick={requestPairCode}
               style={{ flex: 1, padding: '10px', border: 'none', borderRadius: 8, background: '#0f766e', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
             >
@@ -556,7 +659,7 @@ export default function AdminSiteSettings() {
             />
             <button
               type="button"
-              disabled={posBusy || pairCode.length !== 6}
+              disabled={posBusy || pairCode.length !== 6 || (posBridge && !selectedDeviceNo)}
               onClick={confirmPairCode}
               style={{
                 padding: '10px 12px',
@@ -640,18 +743,21 @@ export default function AdminSiteSettings() {
               <li>
                 فایل <bdi>.env</bdi> را باز کنید. مقدار <bdi>PCPOS_SERVER_URL</bdi> باید همان آدرس عمومی سایت باشد. مقدار <bdi>PCPOS_BRIDGE_KEY</bdi> را تغییر ندهید.
               </li>
+              <li>
+                در همان فایل <bdi>PCPOS_DEVICE_NO</bdi> را شماره یکتای این کارتخوان بگذارید. رایانه اول ۱، رایانه دوم ۲. <bdi>PCPOS_HOST</bdi> آی‌پی کارتخوان در شبکه همین رایانه است و پورت معمولاً ۱۷۰۰۰ است.
+              </li>
               <li>رایانه کیوسک و دستگاه پوز را به یک شبکه مشترک وصل کنید.</li>
               <li>
-                فایل <bdi>start.bat</bdi> را اجرا کنید و پنجره را نبندید. پیام «سامانه پاسخ داد» یعنی اتصال با سامانه برقرار شده است.
+                فایل <bdi>start.bat</bdi> را اجرا کنید و پنجره را نبندید. پیام «سامانه پاسخ داد» یعنی اتصال برقرار شده و پیام شماره کارتخوان یعنی مرورگر همین رایانه همان شماره را می‌بیند.
               </li>
               <li>
                 برای بالا آمدن همراه با روشن شدن رایانه، میانبر <bdi>start.bat</bdi> را در پوشه <bdi>Startup</bdi> ویندوز بگذارید.
               </li>
               <li>
-                به همین صفحه برگردید. پس از جمله «اتصال رایانه کیوسک برقرار است»، آی‌پی و پورت کارتخوان را ذخیره کنید. پورت سرویس پوز آسان‌پرداخت معمولاً ۱۷۰۰۰ است.
+                به همین صفحه برگردید. شماره همان رایانه در فهرست دیده می‌شود. اگر آی‌پی را اینجا عوض کنید، فقط همان شماره عوض می‌شود.
               </li>
-              <li>دکمه «نمایش کد روی دستگاه» را بزنید، کد شش‌رقمی روی کارتخوان را وارد کنید و تأیید را بزنید.</li>
-              <li>در مرورگر همان رایانه، صفحه کیوسک سایت را باز کنید و یک پرداخت آزمایشی انجام دهید.</li>
+              <li>همان شماره را انتخاب کنید، دکمه «نمایش کد روی دستگاه» را بزنید، کد شش‌رقمی را وارد کنید و تأیید را بزنید.</li>
+              <li>در مرورگر همان رایانه صفحه پرداخت را باز کنید. مبلغ فقط به کارتخوان همین شماره می‌رود.</li>
             </ol>
           </div>
         </div>

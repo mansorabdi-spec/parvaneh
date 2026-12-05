@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { readLocalPos } from '../lib/localPos'
 
 function isValidNationalCode(code) {
   if (!/^\d{10}$/.test(code)) return false
@@ -162,7 +163,11 @@ export default function Kiosk() {
           })
           return
         }
-        if (data.outcome && data.outcome !== 'pending') {
+        if (data.outcome === 'pending') {
+          if (data.message) {
+            setPosStatus((prev) => ({ ...prev, tone: 'wait', text: data.message, transactionId }))
+          }
+        } else if (data.outcome) {
           await applyPosResult(item, data)
           return
         }
@@ -188,6 +193,14 @@ export default function Kiosk() {
     setPosStatus({
       requestId: item.requestId,
       tone: 'wait',
+      text: 'در حال پیدا کردن کارتخوان این رایانه...',
+      shouldInquiry: false,
+      shouldRetry: false
+    })
+    const local = await readLocalPos()
+    setPosStatus({
+      requestId: item.requestId,
+      tone: 'wait',
       text: 'در حال فرستادن مبلغ به کارتخوان...',
       shouldInquiry: false,
       shouldRetry: false
@@ -195,13 +208,14 @@ export default function Kiosk() {
     try {
       const { ok, data } = await postPos('/api/kiosk/pos/purchase', {
         nationalCode,
-        requestId: item.requestId
+        requestId: item.requestId,
+        ...(local ? { deviceNo: local.deviceNo } : {}),
       })
       if (data.outcome === 'pending' && data.transactionId) {
         setPosStatus({
           requestId: item.requestId,
           tone: 'wait',
-          text: `مبلغ ${formatAmount(item.payableAmount)} ریال روی کارتخوان است. کارت را بکشید و رمز را وارد کنید. نتیجهٔ تراکنش بعد از پایان کار همین‌جا می‌آید.`,
+          text: data.message || `مبلغ ${formatAmount(item.payableAmount)} ریال روی کارتخوان است. کارت را بکشید و رمز را وارد کنید. نتیجهٔ تراکنش بعد از پایان کار همین‌جا می‌آید.`,
           shouldInquiry: false,
           shouldRetry: false,
           transactionId: data.transactionId

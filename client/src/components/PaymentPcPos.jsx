@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
+import { readLocalPos } from '../lib/localPos'
 import { toast } from 'react-toastify'
 
 function resultLines(data) {
@@ -68,7 +69,11 @@ export default function PaymentPcPos({ requestId, amount, disabled, onPaid, onBu
           })
           return
         }
-        if (data.outcome && data.outcome !== 'pending') {
+        if (data.outcome === 'pending') {
+          if (data.message) {
+            setStatus((prev) => ({ ...prev, tone: 'wait', text: data.message, transactionId }))
+          }
+        } else if (data.outcome) {
           await applyResult(data)
           return
         }
@@ -91,10 +96,13 @@ export default function PaymentPcPos({ requestId, amount, disabled, onPaid, onBu
       return
     }
     setBusy(true)
+    setStatus({ tone: 'wait', text: 'در حال پیدا کردن کارتخوان این رایانه...', shouldInquiry: false })
+    const local = await readLocalPos()
     setStatus({ tone: 'wait', text: 'در حال فرستادن مبلغ به کارتخوان...', shouldInquiry: false })
     try {
       const res = await api.post('/api/payments/pos/purchase', {
-        requestId: Number(requestId)
+        requestId: Number(requestId),
+        ...(local ? { deviceNo: local.deviceNo } : {}),
       }, { timeout: 180000, validateStatus: () => true })
       const data = res.data || {}
       const ok = res.status >= 200 && res.status < 300
@@ -102,7 +110,7 @@ export default function PaymentPcPos({ requestId, amount, disabled, onPaid, onBu
         const amountText = Number(data.amount || amount || 0).toLocaleString('fa-IR')
         setStatus({
           tone: 'wait',
-          text: `مبلغ ${amountText} ریال روی کارتخوان است. کارت را بکشید و رمز را وارد کنید. نتیجهٔ تراکنش بعد از پایان کار همین‌جا می‌آید.`,
+          text: data.message || `مبلغ ${amountText} ریال روی کارتخوان است. کارت را بکشید و رمز را وارد کنید. نتیجهٔ تراکنش بعد از پایان کار همین‌جا می‌آید.`,
           shouldInquiry: false,
           transactionId: data.transactionId
         })
