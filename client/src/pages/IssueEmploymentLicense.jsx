@@ -9,6 +9,7 @@ export default function IssueEmploymentLicense({ user }) {
   const [searchParams] = useSearchParams()
   const editRequestId = searchParams.get('edit')
   const isEditMode = !!editRequestId
+  const facilitatedRequested = searchParams.get('facilitated') === '1' && !isEditMode
   
   const [current, setCurrent] = useState(0)
   const [doneMessage, setDoneMessage] = useState('')
@@ -142,6 +143,10 @@ export default function IssueEmploymentLicense({ user }) {
   const [secondsLeft, setSecondsLeft] = useState(5)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isNextLoading, setIsNextLoading] = useState(false)
+  const [facilitatedDraft, setFacilitatedDraft] = useState(null)
+  const [sendingForReview, setSendingForReview] = useState(false)
+  const [lkActivityCats, setLkActivityCats] = useState([])
+  const [activityCategoryId, setActivityCategoryId] = useState('')
 
   // Set default province and city after they're loaded
   useEffect(() => {
@@ -235,6 +240,11 @@ export default function IssueEmploymentLicense({ user }) {
     }
   }, [editRequestId, isEditMode])
 
+  const isFacilitatedIssuance = () => {
+    const issuanceType = (lkOperationTypes || []).find(x => x.Name === 'صدور')
+    return facilitatedRequested && !isEditMode && issuanceType && String(operationTypeId) === String(issuanceType.Id || issuanceType.ID)
+  }
+
   // Load existing documents when entering documents step
   useEffect(() => {
     if (current === 1) {
@@ -259,7 +269,7 @@ export default function IssueEmploymentLicense({ user }) {
   const loadLookupData = async () => {
     try {
       console.log('Loading lookup data...')
-      const [physical, jobStatus, military, education, contact, plateTypes, selfSacrifice, fluencyEnglish, certificateType, employmentDocs, discountDocs, licenseTypes, operationTypes] = await Promise.all([
+      const [physical, jobStatus, military, education, contact, plateTypes, selfSacrifice, fluencyEnglish, certificateType, employmentDocs, discountDocs, licenseTypes, operationTypes, activityCats] = await Promise.all([
         loadLookup('PhysicalCondition'),
         loadLookup('JobStatus'),
         loadLookup('DutyStatus'),
@@ -272,7 +282,8 @@ export default function IssueEmploymentLicense({ user }) {
         loadLookup('EmploymentPermitDocuments'),
         loadLookup('DiscountDocuments'),
         loadLookup('LicenseType'),
-        loadLookup('LicenseDocumentType')
+        loadLookup('LicenseDocumentType'),
+        loadLookup('ActivityCategory')
       ])
       
       setLkPhysicalStatus(physical || [])
@@ -287,6 +298,7 @@ export default function IssueEmploymentLicense({ user }) {
       setDocTypes(employmentDocs || [])
       setLkDiscountDocs(discountDocs || [])
       setLkLicenseTypes(licenseTypes || [])
+      setLkActivityCats(activityCats || [])
       setLkOperationTypes(operationTypes || [])
       
       // Auto-select "اشتغال" (Employment) as default license type
@@ -559,6 +571,31 @@ export default function IssueEmploymentLicense({ user }) {
     setIsNextLoading(true)
     try {
     if (current === 0) {
+      if (isFacilitatedIssuance()) {
+        if (!nationalCode || nationalCode.length !== 10) {
+          alert('کد ملی الزامی است و باید 10 رقم باشد')
+          setIsNextLoading(false)
+          return
+        }
+        if (!activityCategoryId) {
+          alert('لطفاً رسته فعالیت را انتخاب کنید')
+          setIsNextLoading(false)
+          return
+        }
+        if (!vehiclePlate.plateTypeId || !vehiclePlate.p1_serial2 || !vehiclePlate.p2_three || !vehiclePlate.p3_letter || !vehiclePlate.p4_two) {
+          alert('لطفاً تمام فیلدهای پلاک خودرو را کامل کنید')
+          setIsNextLoading(false)
+          return
+        }
+        if (!plateExistsInDb) {
+          alert('پلاک خودرو وارد شده در سیستم موجود نیست. لطفاً پلاک خودروی ثبت شده در سیستم را وارد کنید.')
+          setIsNextLoading(false)
+          return
+        }
+        setCurrent(2)
+        setIsNextLoading(false)
+        return
+      }
       // Validate Step 1
       if (!validateStep1()) {
         setIsNextLoading(false)
@@ -632,6 +669,12 @@ export default function IssueEmploymentLicense({ user }) {
       }
     }
     
+    if (current === 1 && isFacilitatedIssuance()) {
+      setCurrent(current + 1)
+      setIsNextLoading(false)
+      return
+    }
+
     if (current === 1) {
       // Validate that all REQUIRED documents are uploaded
       const requiredDocTypes = (docTypes || []).filter(d => d.IsRequired === true || d.IsRequired === 1)
@@ -702,7 +745,7 @@ export default function IssueEmploymentLicense({ user }) {
       }
     }
     
-    if (current === 2) {
+    if (current === 2 && !isFacilitatedIssuance()) {
       // Validate that all REQUIRED discount documents (EmploymentPermitDocuments) are uploaded
       const requiredDiscountDocs = (lkDiscountDocs || []).filter(d => d.IsRequired === true || d.IsRequired === 1)
       const uploadedDiscountDocTypeIds = new Set(
@@ -730,8 +773,32 @@ export default function IssueEmploymentLicense({ user }) {
     if (current > 0) setCurrent(current - 1)
   }
 
+  const needsReviewSubmit = facilitatedDraft?.completionStatus === 'Incomplete'
+    && facilitatedDraft?.status === 'PaidAwaitingCompletion'
+
+  const submitForReview = async () => {
+    if (!editRequestId) {
+      alert('شناسه درخواست یافت نشد')
+      return
+    }
+    setSendingForReview(true)
+    try {
+      const { data } = await api.post(`/api/issue/facilitated/requests/${editRequestId}/submit`)
+      alert(data?.message || 'پرونده برای بررسی ارسال شد')
+      navigate('/workflow/inbox')
+    } catch (error) {
+      alert(error?.response?.data?.message || 'ارسال پرونده انجام نشد')
+    } finally {
+      setSendingForReview(false)
+    }
+  }
+
   // Save changes for edit mode
   const handleSaveChanges = async () => {
+    if (needsReviewSubmit) {
+      await submitForReview()
+      return
+    }
     try {
       console.log('💾 Saving changes for employment request:', editRequestId)
       
@@ -790,13 +857,32 @@ export default function IssueEmploymentLicense({ user }) {
     
     setIsSubmitting(true)
     try {
-      const { data } = await api.post('/api/issue/employment/finalize', {
-        nationalCode: nationalCode,
-        licenseTypeId: Number(licenseTypeId),
-        operationTypeId: Number(operationTypeId),
-        finalDescription: finalDesc,
-        vehicleId: validatedVehicleId
-      })
+      const payload = isFacilitatedIssuance()
+        ? {
+            url: '/api/issue/facilitated/employment',
+            body: {
+              nationalCode,
+              licenseTypeId: Number(licenseTypeId),
+              operationTypeId: Number(operationTypeId),
+              activityCategoryId: Number(activityCategoryId),
+              plateTypeId: Number(vehiclePlate.plateTypeId),
+              plateSerial2: vehiclePlate.p1_serial2,
+              plateThreeDigits: vehiclePlate.p2_three,
+              plateLetter: vehiclePlate.p3_letter,
+              plateRegion2: vehiclePlate.p4_two
+            }
+          }
+        : {
+            url: '/api/issue/employment/finalize',
+            body: {
+              nationalCode: nationalCode,
+              licenseTypeId: Number(licenseTypeId),
+              operationTypeId: Number(operationTypeId),
+              finalDescription: finalDesc,
+              vehicleId: validatedVehicleId
+            }
+          }
+      const { data } = await api.post(payload.url, payload.body)
       setFinalTrackingNo(data.trackingNo)
       setDoneMessage('درخواست با موفقیت ثبت شد')
       console.log('✅ Employment license request created:', data)
@@ -855,6 +941,16 @@ export default function IssueEmploymentLicense({ user }) {
           </label>
         </div>
       </div>
+
+      {isFacilitatedIssuance() && (
+        <div style={{ marginBottom: 20 }}>
+          <label style={{ fontWeight: 600, display: 'block', marginBottom: 8 }}>رسته فعالیت</label>
+          <select value={activityCategoryId} onChange={e => setActivityCategoryId(e.target.value)} style={{ minWidth: 280 }}>
+            <option value="">انتخاب کنید...</option>
+            {lkActivityCats.map(x => (<option key={x.Id || x.ID} value={String(x.Id ?? x.ID)}>{x.Name || x.name}</option>))}
+          </select>
+        </div>
+      )}
       
       {/* National Code Check Section */}
       <div className="national-code-check">
@@ -1104,6 +1200,7 @@ export default function IssueEmploymentLicense({ user }) {
         </div>
 
         {/* Vehicle Plate */}
+        <fieldset disabled={Boolean(facilitatedDraft?.tariffLocked)} style={{ border: 'none', margin: 0, padding: 0 }}>
         <div className="box">
           <div className="box-title">پلاک خودرو</div>
           <div className="form-section-content">
@@ -1200,6 +1297,7 @@ export default function IssueEmploymentLicense({ user }) {
             )}
           </div>
         </div>
+        </fieldset>
 
         {/* Other Information */}
         <div className="box">
@@ -1590,6 +1688,16 @@ const loadExistingDocuments = async () => {
       // Load payment receipts
       await loadPaymentReceipts()
       
+      try {
+        const draftRes = await api.get(`/api/issue/facilitated/requests/${requestId}`)
+        if (draftRes.data?.isFacilitated) {
+          setFacilitatedDraft(draftRes.data)
+          if (draftRes.data.activityCategoryId) setActivityCategoryId(String(draftRes.data.activityCategoryId))
+        }
+      } catch {
+        setFacilitatedDraft(null)
+      }
+
       console.log('✅ Employment request loaded successfully')
     } catch (error) {
       console.error('❌ Error loading employment request:', error)
@@ -1887,6 +1995,11 @@ const renderStep2UploadDocuments = () => (
     <div className="step-content">
       <div className="box">
         <div className="box-title">پیوست تخفیفات</div>
+        {isFacilitatedIssuance() && (
+          <div style={{ margin: '0 0 12px', color: '#92400e', background: '#fef3c7', border: '1px solid #fde68a', borderRadius: 8, padding: 12 }}>
+            مسیر تخفیف مثل قبل، پیش از پرداخت است. بارگذاری مدرک تخفیف فقط وقتی ممکن است که مشخصات فردی این کد ملی قبلاً در سامانه ثبت شده باشد. اگر تخفیف نمی‌خواهید، بدون مدرک به مرحله بعد بروید.
+          </div>
+        )}
         <div className="form-grid">
           {!nationalCode ? (
             <div style={{ gridColumn:'1 / -1', color:'#b91c1c', background:'#fee2e2', border:'1px solid #fecaca', borderRadius:8, padding:12 }}>
@@ -2456,8 +2569,15 @@ const renderStep2UploadDocuments = () => (
           <button onClick={prev} className="btn-prev">مرحله قبل</button>
           {isEditMode ? (
             <>
-              <button onClick={handleSaveChanges} className="btn-submit" style={{ marginLeft: '10px' }}>
-                💾 ذخیره تغییرات
+              <button
+                onClick={handleSaveChanges}
+                className="btn-submit"
+                style={{ marginLeft: '10px', background: needsReviewSubmit ? '#1d4ed8' : undefined }}
+                disabled={needsReviewSubmit && sendingForReview}
+              >
+                {needsReviewSubmit
+                  ? (sendingForReview ? 'در حال ارسال...' : 'ارسال جهت بررسی')
+                  : '💾 ذخیره تغییرات'}
               </button>
               <button onClick={() => navigate('/admin/workflow/requests')} className="btn-cancel">
                 انصراف
@@ -2488,7 +2608,7 @@ const renderStep2UploadDocuments = () => (
 
   return (
     <div className="issue-employment-license-container">
-      <h1>صدور پروانه اشتغال</h1>
+      <h1>{facilitatedRequested ? 'صدور تسهیل‌شده پروانه اشتغال' : 'صدور پروانه اشتغال'}</h1>
       
       {/* Wizard Steps */}
       <div className="wizard-steps">

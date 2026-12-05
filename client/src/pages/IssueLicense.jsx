@@ -8,9 +8,12 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
   const [searchParams] = useSearchParams()
   // Use prop if provided, otherwise read from URL params
   const editRequestId = editRequestIdProp || searchParams.get('edit')
+  const facilitatedRequested = searchParams.get('facilitated') === '1' && !editRequestId
   const [current, setCurrent] = useState(0)
   const [doneMessage, setDoneMessage] = useState('')
   const [isEditMode, setIsEditMode] = useState(false)
+  const [facilitatedDraft, setFacilitatedDraft] = useState(null)
+  const [sendingForReview, setSendingForReview] = useState(false)
   const [loadingEditData, setLoadingEditData] = useState(false)
   // Personal state
   const [personal, setPersonal] = useState({
@@ -471,6 +474,34 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
         setFinalDesc(data.FinalDescription)
       }
       
+      try {
+        const draftRes = await api.get(`/api/issue/facilitated/requests/${reqId}`)
+        if (draftRes.data?.isFacilitated) {
+          setFacilitatedDraft(draftRes.data)
+          setVehicle(v => ({
+            ...v,
+            capacity: draftRes.data.capacityTon != null ? String(draftRes.data.capacityTon) : v.capacity,
+            activityCategoryId: draftRes.data.activityCategoryId ? String(draftRes.data.activityCategoryId) : v.activityCategoryId,
+            vin: v.vin || draftRes.data.vin || '',
+            plateTypeId: v.plateTypeId || (draftRes.data.plateTypeId ? String(draftRes.data.plateTypeId) : ''),
+            plate: {
+              p1_serial2: v.plate?.p1_serial2 || draftRes.data.plateSerial2 || '',
+              p2_three: v.plate?.p2_three || draftRes.data.plateThreeDigits || '',
+              p3_letter: v.plate?.p3_letter || draftRes.data.plateLetter || '',
+              p4_two: v.plate?.p4_two || draftRes.data.plateRegion2 || ''
+            }
+          }))
+          setStart(s => ({
+            ...s,
+            vin: s.vin || draftRes.data.vin || '',
+            nationalCode: s.nationalCode || draftRes.data.nationalCode || draftRes.data.companyNationalId || ''
+          }))
+          if (draftRes.data.ownershipType) setOwnershipType(draftRes.data.ownershipType)
+        }
+      } catch {
+        setFacilitatedDraft(null)
+      }
+
       console.log('✅ Request data loaded successfully')
       setLoadingEditData(false)
     } catch (error) {
@@ -940,6 +971,52 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
           // Continue even if check fails
         }
       }
+
+      const issuanceType = lkOperationTypes.find(x => x.Name === 'صدور')
+      const facilitatedIssuance = facilitatedRequested && !isEditMode && issuanceType && String(operationTypeId) === String(issuanceType.Id || issuanceType.ID)
+      if (facilitatedIssuance) {
+        const capacity = String(vehicle.capacity || '').trim()
+        const capacityNumber = Number(capacity)
+        if (!capacity || !Number.isFinite(capacityNumber) || capacityNumber < 0 || capacityNumber > 100) {
+          alert('ظرفیت را بین 0 تا 100 تن وارد کنید')
+          return
+        }
+        if (!vehicle.activityCategoryId) {
+          alert('رسته فعالیت را انتخاب کنید')
+          return
+        }
+        if (!vehicle.plateTypeId || !vehicle.plate?.p1_serial2 || !vehicle.plate?.p2_three || !vehicle.plate?.p3_letter || !vehicle.plate?.p4_two) {
+          alert('نوع پلاک و هر چهار بخش پلاک را کامل کنید')
+          return
+        }
+        if (!licenseTypeId) {
+          alert('نوع پروانه مشخص نشده است')
+          return
+        }
+        try {
+          const { data } = await api.post('/api/issue/facilitated/activity', {
+            ownershipType,
+            nationalCode: start.nationalCode,
+            vin: start.vin,
+            capacityTon: capacityNumber,
+            activityCategoryId: Number(vehicle.activityCategoryId),
+            plateTypeId: Number(vehicle.plateTypeId),
+            plateSerial2: vehicle.plate.p1_serial2,
+            plateThreeDigits: vehicle.plate.p2_three,
+            plateLetter: vehicle.plate.p3_letter,
+            plateRegion2: vehicle.plate.p4_two,
+            licenseTypeId: Number(licenseTypeId),
+            operationTypeId: Number(operationTypeId)
+          })
+          setFinalTrackingNo(data.trackingNo)
+          setDoneMessage(data.requiresDiscountApproval
+            ? 'درخواست ثبت شد. پس از تایید تخفیف به پرداخت منتقل می‌شوید.'
+            : 'درخواست ثبت شد. در حال انتقال به صفحه پرداخت...')
+        } catch (error) {
+          alert(error?.response?.data?.message || 'ثبت درخواست تسهیل‌شده انجام نشد')
+        }
+        return
+      }
       
       // For legal entities (حقوقی), try to recover company information by logged-in user's national code
       // Skip this in edit mode - company data is already loaded from the request
@@ -1229,8 +1306,33 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
     }
   }
   
+  const needsReviewSubmit = facilitatedDraft?.completionStatus === 'Incomplete'
+    && facilitatedDraft?.status === 'PaidAwaitingCompletion'
+
+  const submitForReview = async () => {
+    const id = editRequestId || requestId
+    if (!id) {
+      alert('شناسه درخواست یافت نشد')
+      return
+    }
+    setSendingForReview(true)
+    try {
+      const { data } = await api.post(`/api/issue/facilitated/requests/${id}/submit`)
+      alert(data?.message || 'پرونده برای بررسی ارسال شد')
+      navigate('/workflow/inbox')
+    } catch (error) {
+      alert(error?.response?.data?.message || 'ارسال پرونده انجام نشد')
+    } finally {
+      setSendingForReview(false)
+    }
+  }
+
   // Save changes handler for edit mode
   const handleSaveChanges = async () => {
+    if (needsReviewSubmit) {
+      await submitForReview()
+      return
+    }
     if (!requestId) {
       alert('شناسه درخواست یافت نشد')
       return
@@ -1355,6 +1457,75 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
               </div>
 
               {/* Error messages below the row */}
+              {facilitatedRequested && !isEditMode && lkOperationTypes.find(x => x.Name === 'صدور') && String(operationTypeId) === String(lkOperationTypes.find(x => x.Name === 'صدور')?.Id || lkOperationTypes.find(x => x.Name === 'صدور')?.ID) && (
+                <div className="form-grid" style={{ marginBottom: 20 }}>
+                  <label>ظرفیت (تن)</label>
+                  <input
+                    value={vehicle.capacity}
+                    onChange={e => {
+                      const value = e.target.value
+                      if (value === '' || /^\d*\.?\d*$/.test(value)) {
+                        const numValue = parseFloat(value)
+                        if (value === '' || value === '.' || (numValue >= 0 && numValue <= 100)) {
+                          setVehicle(v => ({ ...v, capacity: value }))
+                        }
+                      }
+                    }}
+                    placeholder="0 تا 100"
+                  />
+                  <label>رسته فعالیت</label>
+                  <select value={String(vehicle.activityCategoryId || '')} onChange={e => setVehicle(v => ({ ...v, activityCategoryId: e.target.value }))}>
+                    <option value="">انتخاب کنید...</option>
+                    {lkActivityCats.map(x => (<option key={x.Id || x.ID} value={String(x.Id ?? x.ID)}>{x.Name || x.name}</option>))}
+                  </select>
+                  <label>نوع پلاک</label>
+                  <select value={vehicle.plateTypeId} onChange={e => setVehicle(v => ({ ...v, plateTypeId: e.target.value }))}>
+                    <option value="">انتخاب کنید...</option>
+                    {lkPlateTypes.map(x => (<option key={x.Id || x.ID} value={String(x.Id ?? x.ID)}>{x.Name || x.name}</option>))}
+                  </select>
+                  <label>پلاک</label>
+                  <div className="plate-wrapper" style={{ gridColumn: 'span 7', marginBottom: 18 }}>
+                    <div className="plate" style={{ transform: 'scale(1.3)', transformOrigin: 'right center' }}>
+                      <div className="plate-right">
+                        <div className="iran">ایران</div>
+                        <input className="region" maxLength={2} value={vehicle.plate.p4_two}
+                          onChange={e => setVehicle(v => ({ ...v, plate: { ...v.plate, p4_two: e.target.value.replace(/[^0-9]/g,'') } }))} />
+                      </div>
+                      <div className="plate-center">
+                        <input className="plate-part three" maxLength={3} value={vehicle.plate.p2_three}
+                          onChange={e => setVehicle(v => ({ ...v, plate: { ...v.plate, p2_three: e.target.value.replace(/[^0-9]/g,'') } }))} />
+                        <input
+                          className="plate-part letter"
+                          type="text"
+                          maxLength={3}
+                          value={vehicle.plate.p3_letter || ''}
+                          onChange={e => {
+                            const val = e.target.value
+                            const validLetters = ['الف','ب','پ','ت','ث','ج','چ','ح','خ','د','ذ','ر','ز','س','ش','ص','ض','ط','ظ','ع','غ','ف','ق','ک','گ','ل','م','ن','و','ه','ی']
+                            if (val === '' || validLetters.includes(val)) {
+                              setVehicle(v => ({ ...v, plate: { ...v.plate, p3_letter: val } }))
+                            }
+                          }}
+                          list="plate-letters-facilitated"
+                          placeholder="—"
+                          style={{ cursor: 'pointer' }}
+                        />
+                        <datalist id="plate-letters-facilitated">
+                          {['الف','ب','پ','ت','ث','ج','چ','ح','خ','د','ذ','ر','ز','س','ش','ص','ض','ط','ظ','ع','غ','ف','ق','ک','گ','ل','م','ن','و','ه','ی'].map(l => (
+                            <option key={l} value={l} />
+                          ))}
+                        </datalist>
+                        <input className="plate-part serial2" maxLength={2} value={vehicle.plate.p1_serial2}
+                          onChange={e => setVehicle(v => ({ ...v, plate: { ...v.plate, p1_serial2: e.target.value.replace(/[^0-9]/g,'') } }))} />
+                      </div>
+                      <div className="plate-left">
+                        <div className="flag">I.R<br/>IRAN</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {startTriedNext && (startErrors.nationalCode || startErrors.vin) && (
                 <div style={{ marginBottom: 20 }}>
                   {startErrors.nationalCode && (
@@ -2222,7 +2393,8 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
                   }
                 }
               }} 
-              placeholder="مثال: 10 تُن (0 تا 100)" 
+              placeholder="مثال: 10 تُن (0 تا 100)"
+              disabled={Boolean(facilitatedDraft?.tariffLocked)}
             />
             {vehTriedNext && !vehicle.capacity?.trim() && <div className="error-text">ظرفیت باید خالی نباشد (0 تا 100 تن)</div>}
             {vehicle.capacity && (parseFloat(vehicle.capacity) < 0 || parseFloat(vehicle.capacity) > 100) && <div className="error-text">ظرفیت باید بین 0 تا 100 تن باشد</div>}
@@ -2270,7 +2442,7 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
             {vehTriedNext && !vehicle.bodyColor?.trim() && <div className="error-text">رنگ بدنه باید خالی نباشد</div>}
 
             <label>رسته فعالیت</label>
-            <select value={String(vehicle.activityCategoryId || '')} onChange={e => setVehicle(v => ({ ...v, activityCategoryId: e.target.value }))}>
+            <select value={String(vehicle.activityCategoryId || '')} onChange={e => setVehicle(v => ({ ...v, activityCategoryId: e.target.value }))} disabled={Boolean(facilitatedDraft?.isFacilitated)}>
               <option value="">انتخاب کنید...</option>
               {vehicle.activityCategoryId && !lkActivityCats.some(x => String(x.Id ?? x.ID) === String(vehicle.activityCategoryId)) && (
                 <option value={String(vehicle.activityCategoryId)}>{vehicle.activityCategoryName || vehicle.activityCategoryId}</option>
@@ -2659,7 +2831,7 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
 
   return (
     <div className="card" dir="rtl">
-      <h2>{isEditMode ? '✏️ ویرایش درخواست' : 'صدور پروانه - ویزارد چند مرحله‌ای'}</h2>
+      <h2>{isEditMode ? '✏️ ویرایش درخواست' : (facilitatedRequested ? 'صدور تسهیل‌شده پروانه فعالیت' : 'صدور پروانه - ویزارد چند مرحله‌ای')}</h2>
       {isEditMode && (
         <div style={{ 
           padding: '12px', 
@@ -2670,6 +2842,22 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
           fontSize: '14px'
         }}>
           <strong>⚠️ توجه:</strong> شما در حال ویرایش یک درخواست موجود هستید. تغییرات شما پس از ثبت نهایی اعمال خواهد شد.
+          {needsReviewSubmit && (
+            <div style={{ marginTop: 12 }}>
+              ظرفیت و رسته فعالیت به خاطر شماره پیگیری و مبلغ قفل است. ذخیرهٔ معمولی وضعیت پرونده را عوض نمی‌کند. برای خروج از «پرداخت‌شده، در انتظار تکمیل» دکمه زیر را بزنید.
+              <div>
+                <button
+                  type="button"
+                  className="primary"
+                  style={{ marginTop: 8 }}
+                  disabled={sendingForReview}
+                  onClick={submitForReview}
+                >
+                  {sendingForReview ? 'در حال ارسال...' : 'ارسال جهت بررسی'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2691,10 +2879,12 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
                 <button 
                   className="primary" 
                   onClick={handleSaveChanges}
-                  disabled={!vehicleId}
+                  disabled={needsReviewSubmit ? sendingForReview : !vehicleId}
                   style={{ background: '#059669', borderColor: '#059669' }}
                 >
-                  💾 ذخیره تغییرات
+                  {needsReviewSubmit
+                    ? (sendingForReview ? 'در حال ارسال...' : 'ارسال جهت بررسی')
+                    : '💾 ذخیره تغییرات'}
                 </button>
               ) : (
                 <button 
@@ -2729,6 +2919,9 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
         .wiz-content { border: 1px solid #eee; border-radius: 8px; padding: 16px; background: #fff; }
         .form-grid { display: grid; gap: 6px; }
         .form-grid input { padding: 8px 10px; border: 1px solid #ddd; border-radius: 6px; }
+        .form-grid .plate .plate-part { padding: 0; border: none; border-bottom: 2px dashed #bbb; border-radius: 0; background: transparent; box-shadow: none; }
+        .form-grid .plate .plate-part.letter { border: 1px solid #ccc; border-radius: 6px; background: #fff; padding: 4px; }
+        .form-grid .plate .region { width: 43px; padding: 5px 6px; border: 1px solid #ccc; border-radius: 6px; }
         .error-text { color: #d32f2f; font-size: 0.85rem; }
         .wiz-actions { display: flex; justify-content: space-between; gap: 8px; margin-top: 12px; }
         .wiz-actions button { padding: 8px 12px; border-radius: 6px; border: 1px solid #ccc; background: #f5f5f5; cursor: pointer; }

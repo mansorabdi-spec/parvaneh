@@ -350,7 +350,7 @@ function AppShell({ token, user, companyName, theme, toggleTheme, onLoggedIn, on
             <Route path="/admin/reports/activity-licenses" element={<ProtectedRoute pageKey="admin_reports_activity_licenses" element={<AdminActivityLicenseReports />} />} />
             <Route path="/admin/reports/comprehensive" element={<ProtectedRoute pageKey="admin_reports_comprehensive" element={<AdminComprehensiveReport />} />} />
             <Route path="/admin/reports/activity-licenses/:vehicleId" element={<ProtectedRoute pageKey="admin_reports_activity_licenses" element={<AdminActivityLicenseDetail />} />} />
-            <Route path="/workflow/inbox" element={<ProtectedRoute pageKey="workflow_inbox" element={<UserInbox />} />} />
+            <Route path="/workflow/inbox" element={<ProtectedRoute pageKey="workflow_inbox" element={<UserInbox user={user} />} />} />
             <Route path="/workflow/request/:requestId" element={<ProtectedRoute pageKey="workflow_inbox" element={<WorkflowRequestDetail />} />} />
             <Route path="/admin/workflow/requests" element={<ProtectedRoute pageKey="admin_workflow_requests" element={<AdminAllRequests />} />} />
             <Route path="/admin/workflow/requests/:requestId/status-fix" element={<ProtectedRoute pageKey="admin_workflow_requests" element={<AdminRequestStatusUpdate />} />} />

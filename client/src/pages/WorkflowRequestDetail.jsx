@@ -302,7 +302,8 @@ export default function WorkflowRequestDetail() {
       'Approved': { label: 'تایید شده', color: '#10b981' },
       'Rejected': { label: 'رد شده', color: '#ef4444' },
       'Skipped': { label: 'رد شده', color: '#6b7280' },
-      'InProgress': { label: 'در حال بررسی', color: '#3b82f6' }
+      'InProgress': { label: 'در حال بررسی', color: '#3b82f6' },
+      'PaidAwaitingCompletion': { label: 'پرداخت‌شده، در انتظار تکمیل', color: '#0ea5e9' }
     }
     const s = statusMap[status] || { label: status, color: '#6b7280' }
     return (
@@ -339,6 +340,8 @@ export default function WorkflowRequestDetail() {
     const name = String(role || '').trim().toLowerCase()
     return isAdminRoleName(role) || name === 'superadmin'
   })
+  const isCaseOwner = Number(request.submittedByUserId) === Number(currentUser?.Id)
+  const canCompletePaidCase = request.status === 'PaidAwaitingCompletion' && (isCaseOwner || holdsWorkflowAdminRole)
   const canActOnCurrentStep = Boolean(
     currentStep &&
     (holdsWorkflowAdminRole || (
@@ -374,10 +377,10 @@ export default function WorkflowRequestDetail() {
 
   return (
     <div style={{ padding: '20px' }}>
+      <div style={{ display: 'flex', gap: '8px', marginBottom: '20px', flexWrap: 'wrap' }}>
       <button 
         onClick={() => navigate('/admin/workflow/requests')} 
         style={{ 
-          marginBottom: '20px',
           padding: '10px 20px', 
           background: '#6b7280', 
           color: 'white', 
@@ -389,6 +392,33 @@ export default function WorkflowRequestDetail() {
       >
         ← بازگشت به کارتابل
       </button>
+      {canCompletePaidCase && (
+        <button
+          onClick={() => {
+            const tracking = String(request.trackingNo || '')
+            const typeId = Number(request.licenseTypeId)
+            const path = typeId === 68 || tracking.startsWith('11')
+              ? `/licenses/exploitation/issue?edit=${request.requestId}`
+              : typeId === 67 || tracking.startsWith('2')
+                ? `/licenses/employment/issue?edit=${request.requestId}`
+                : `/licenses/activity/issue?edit=${request.requestId}`
+            navigate(path)
+          }}
+          style={{
+            padding: '10px 20px',
+            background: '#0284c7',
+            color: 'white',
+            border: 'none',
+            borderRadius: '6px',
+            cursor: 'pointer',
+            fontSize: '14px',
+            fontWeight: 'bold'
+          }}
+        >
+          ✏️ تکمیل پرونده
+        </button>
+      )}
+      </div>
 
       {/* Image Modal */}
       {imageModal && (

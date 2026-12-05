@@ -14,6 +14,7 @@ import persian from 'react-date-object/calendars/persian';
 import persian_fa from 'react-date-object/locales/persian_fa';
 import DateObject from 'react-date-object';
 import { QRCodeSVG } from 'qrcode.react';
+import PaymentPcPos from '../components/PaymentPcPos.jsx';
 
 export default function FinancialPayment() {
   // Open a new window with only the printable content to avoid blank print issues
@@ -256,6 +257,16 @@ export default function FinancialPayment() {
               } catch (err) {
                 console.warn('⚠️ Could not load vehicle by request VehicleID:', err)
               }
+            }
+
+            if (!resolvedVehicle && reqDetails.data?.DraftCapacityTon != null && reqDetails.data?.DraftCapacityTon !== '') {
+              const draftVehicle = {
+                VehicleID: reqDetails.data.VehicleID || null,
+                Capacity: String(reqDetails.data.DraftCapacityTon),
+                IsDraft: true
+              }
+              resolvedVehicle = draftVehicle
+              setVehicle(draftVehicle)
             }
 
             // Fallback only when request vehicle could not be resolved
@@ -1047,6 +1058,7 @@ export default function FinancialPayment() {
   const [paymentMethod, setPaymentMethod] = useState('online');
   const [isPaying, setIsPaying] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [pcPosBusy, setPcPosBusy] = useState(false);
   
   // Offline payments state
   const [offlineForm, setOfflineForm] = useState({
@@ -1271,7 +1283,13 @@ export default function FinancialPayment() {
     console.log('Offline payment response:', response.data);
     
     // Show success toast
-    toast.success('✅ پرداخت آفلاین با موفقیت ثبت شد! فیش پرداخت شما جهت بررسی و تایید به کارشناس مربوطه ارجاع شد.', {
+    const facilitatedPayment = Boolean(requestDetails?.IsFacilitated)
+    if (facilitatedPayment) {
+      setRequestDetails(prev => prev ? { ...prev, Status: 'PaidAwaitingCompletion', CompletionStatus: 'Incomplete', IsFacilitated: true } : prev)
+    }
+    toast.success(facilitatedPayment
+      ? 'پرداخت ثبت شد. پرونده پس از تکمیل اطلاعات و مدارک، با دکمه ارسال جهت بررسی به کارشناس می‌رود.'
+      : '✅ پرداخت آفلاین با موفقیت ثبت شد! فیش پرداخت شما جهت بررسی و تایید به کارشناس مربوطه ارجاع شد.', {
       autoClose: 6000,
       position: 'top-center',
       style: { fontSize: '14px', textAlign: 'right' }
@@ -1934,33 +1952,47 @@ export default function FinancialPayment() {
             )}
 
             {(!discountInfo || discountInfo.status !== 'Pending') && (
-              <div className="d-flex gap-2 mb-3">
-                <button
-                  type="button"
-                  className="btn btn-primary w-100"
+              <div className="mb-3">
+                <PaymentPcPos
+                  requestId={requestId}
+                  amount={total}
                   disabled={!selectedTariff || isPaying || isProcessing}
-                  onClick={handlePayment}
-                  style={{ backgroundColor: '#0d6efd', color: '#fff', fontWeight: 'bold', border: 'none' }}
+                  onPaid={() => requestId && loadPaymentHistory(requestId)}
+                  onBusyChange={setPcPosBusy}
                 >
-                  {isPaying || isProcessing ? (
-                    <>
-                      <span className="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
-                      در حال انتقال به درگاه پرداخت...
-                    </>
-                  ) : (
-                    <>
-                      💳 پرداخت آنلاین
-                    </>
+                  {(posButton) => (
+                    <div className="d-flex gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={!selectedTariff || isPaying || isProcessing || pcPosBusy}
+                        onClick={handlePayment}
+                        style={{ backgroundColor: '#0d6efd', color: '#fff', fontWeight: 'bold', border: 'none', flex: '1 1 180px' }}
+                      >
+                        {isPaying || isProcessing ? (
+                          <>
+                            <span className="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+                            در حال انتقال به درگاه پرداخت...
+                          </>
+                        ) : (
+                          <>
+                            💳 پرداخت آنلاین
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn ${paymentMethod === 'offline' ? 'btn-primary' : 'btn-outline-secondary'}`}
+                        disabled={pcPosBusy}
+                        onClick={() => setPaymentMethod('offline')}
+                        style={{ color: paymentMethod === 'offline' ? '#fff' : '#000', fontWeight: '500', flex: '1 1 180px' }}
+                      >
+                        🏦 پرداخت آفلاین (فیش واریزی)
+                      </button>
+                      {posButton}
+                    </div>
                   )}
-                </button>
-                <button 
-                  type="button"
-                  className={`btn ${paymentMethod === 'offline' ? 'btn-primary' : 'btn-outline-secondary'}`}
-                  onClick={() => setPaymentMethod('offline')}
-                  style={{ color: paymentMethod === 'offline' ? '#fff' : '#000', fontWeight: '500' }}
-                >
-                  🏦 پرداخت آفلاین (فیش واریزی)
-                </button>
+                </PaymentPcPos>
               </div>
             )}
           </div>
@@ -2498,6 +2530,20 @@ export default function FinancialPayment() {
         )}
 
         {error && <div className="error-bar">{error}</div>}
+
+        {requestDetails?.IsFacilitated && requestDetails?.CompletionStatus === 'Incomplete' && requestDetails?.Status === 'PaidAwaitingCompletion' && (
+          <div style={{ marginTop: 24, padding: 20, background: '#eff6ff', border: '2px solid #93c5fd', borderRadius: 8, textAlign: 'center' }}>
+            <div style={{ fontWeight: 700, color: '#1e3a8a', marginBottom: 8 }}>پرداخت ثبت شد. پرونده هنوز به کارشناس نرفته است.</div>
+            <div style={{ color: '#1e40af', marginBottom: 12 }}>بقیه اطلاعات و مدارک را کامل کنید و سپس پرونده را برای بررسی بفرستید.</div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => navigate(`${String(requestDetails.TrackingNo || '').startsWith('2') ? '/licenses/employment/issue' : '/licenses/activity/issue'}?edit=${requestDetails.RequestID}`)}
+            >
+              تکمیل پرونده
+            </button>
+          </div>
+        )}
 
         {/* Submit Corrections Button - Only show if request has deficiency */}
         {hasDeficiency && requestId && (

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { getDaysUntilShamsiExpiry } from '../lib/shamsiDays.js'
 import { DEFAULT_RENEWAL_WINDOW_DAYS, loadRenewalWindowDays } from '../lib/renewalWindow.js'
+import { isAdminRoleName } from '../lib/roleVisibility.js'
 
 function classifyLicenseTask(task) {
   const name = task?.LicenseTypeName || ''
@@ -35,7 +36,19 @@ function changePath(task) {
   return `/licenses/activity/change/${task.RequestID}`
 }
 
-export default function UserInbox() {
+function canManagePaidCompletion(user) {
+  const names = [user?.Role, user?.role, ...(user?.Roles || []), ...(user?.roles || [])]
+  return names.some((role) => isAdminRoleName(role) || String(role || '').trim().toLowerCase() === 'superadmin')
+}
+
+function editPathForTask(task) {
+  const { isExploitation, isEmployment } = classifyLicenseTask(task)
+  if (isExploitation) return `/licenses/exploitation/issue?edit=${task.RequestID}`
+  if (isEmployment) return `/licenses/employment/issue?edit=${task.RequestID}`
+  return `/licenses/activity/issue?edit=${task.RequestID}`
+}
+
+export default function UserInbox({ user }) {
   const navigate = useNavigate()
   const [tasks, setTasks] = useState([])
   const [loading, setLoading] = useState(true)
@@ -376,7 +389,8 @@ export default function UserInbox() {
       'Suspended': { label: 'معلق', color: '#dc2626' },
       'UnderReview': { label: 'در حال بررسی مجدد', color: '#0891b2' },
       'NotStarted': { label: 'شروع نشده', color: '#71717a' },
-      'Waiting': { label: 'در انتظار', color: '#fb923c' }
+      'Waiting': { label: 'در انتظار', color: '#fb923c' },
+      'PaidAwaitingCompletion': { label: 'پرداخت‌شده، در انتظار تکمیل', color: '#0ea5e9' }
     }
     const s = statusMap[status] || { label: status, color: '#6b7280' }
     return (
@@ -694,6 +708,7 @@ export default function UserInbox() {
                     <option value="Approved">تایید شده</option>
                     <option value="Rejected">رد شده</option>
                     <option value="AwaitingPayment">در انتظار پرداخت</option>
+                    <option value="PaidAwaitingCompletion">پرداخت‌شده، در انتظار تکمیل</option>
                     <option value="Completed">تکمیل شده</option>
                   </select>
                 </td>
@@ -724,9 +739,14 @@ export default function UserInbox() {
                 // 1. It's my request AND not yet reviewed by expert AND no payment
                 // 2. OR it has a deficiency (regardless of payment - user MUST be able to fix deficiencies even after payment)
                 const isCancelledCase = task.RequestStatus === 'Cancelled' || task.RequestStatus === 'Revoked' || String(task.OperationTypeName || '').includes('ابطال')
-                const canEdit = isMyRequest && !isCancelledCase && (
-                  (notYetReviewed && !task.HasSuccessfulPayment) || 
-                  hasDeficiency
+                const awaitingCompletion = task.RequestStatus === 'PaidAwaitingCompletion'
+                const canEdit = !isCancelledCase && (
+                  (isMyRequest && (
+                    (notYetReviewed && !task.HasSuccessfulPayment) ||
+                    hasDeficiency ||
+                    awaitingCompletion
+                  )) ||
+                  (canManagePaidCompletion(user) && awaitingCompletion)
                 )
                 const canPrint = isMyRequest && task.RequestStatus === 'Approved' && !isCancelledCase
                 const hasPaid = task.HasSuccessfulPayment === 1 || task.HasSuccessfulPayment === true
@@ -925,20 +945,12 @@ export default function UserInbox() {
                     </td>
                     <td style={{ padding: '12px', textAlign: 'center' }}>
                       <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
-                        {isMyRequest && canEdit && (
+                        {canEdit && (
                           <button
-                            onClick={() => {
-                              if (isExploitationLicense) {
-                                navigate(`/licenses/exploitation/issue?edit=${task.RequestID}`)
-                              } else if (isEmploymentLicense) {
-                                navigate(`/licenses/employment/issue?edit=${task.RequestID}`)
-                              } else {
-                                navigate(`/licenses/activity/issue?edit=${task.RequestID}`)
-                              }
-                            }}
+                            onClick={() => navigate(editPathForTask(task))}
                             style={{
                               padding: '6px 16px',
-                              background: hasDeficiency ? '#ef4444' : '#f59e0b',
+                              background: hasDeficiency ? '#ef4444' : (awaitingCompletion ? '#0284c7' : '#f59e0b'),
                               color: 'white',
                               border: 'none',
                               borderRadius: '6px',
@@ -946,9 +958,9 @@ export default function UserInbox() {
                               fontSize: '13px',
                               fontWeight: 'bold'
                             }}
-                            title={hasDeficiency ? 'رفع نقص' : 'ویرایش پرونده'}
+                            title={hasDeficiency ? 'رفع نقص' : (awaitingCompletion ? 'تکمیل پرونده' : 'ویرایش پرونده')}
                           >
-                            {hasDeficiency ? '⚠️ رفع نقص' : '✏️ ویرایش'}
+                            {hasDeficiency ? '⚠️ رفع نقص' : (awaitingCompletion ? '✏️ تکمیل' : '✏️ ویرایش')}
                           </button>
                         )}
                         {needsPayment && (

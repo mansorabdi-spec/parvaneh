@@ -10,6 +10,9 @@ export default function AdminSiteSettings() {
   // Popup settings state
   const [popupEnabled, setPopupEnabled] = useState(false);
   const [popupMessage, setPopupMessage] = useState('');
+  const [facilitatedEnabled, setFacilitatedEnabled] = useState(false);
+  const [facilitatedSaving, setFacilitatedSaving] = useState(false);
+  const [facilitatedNote, setFacilitatedNote] = useState('');
 
   // POS device settings. Address and pairing token are files on the server, not SiteSettings rows.
   const [posHost, setPosHost] = useState('');
@@ -41,6 +44,7 @@ export default function AdminSiteSettings() {
       }
       setPopupEnabled(map['popup_enabled'] === '1');
       setPopupMessage(map['popup_message'] || '');
+      setFacilitatedEnabled(String(map['facilitated_issuance_enabled'] || '').trim() === '1');
     } catch (e) {
       setError(e?.response?.data?.message || 'خطا در دریافت تنظیمات');
     }
@@ -159,6 +163,9 @@ export default function AdminSiteSettings() {
       await api.put('/api/site-settings/popup', {
         enabled: popupEnabled,
         message: popupMessage,
+      });
+      await api.put('/api/site-settings/facilitated-issuance', {
+        enabled: facilitatedEnabled,
       });
       setSuccess('تنظیمات با موفقیت ذخیره شد.');
       setTimeout(() => setSuccess(''), 4000);
@@ -412,6 +419,52 @@ export default function AdminSiteSettings() {
             </button>
           </div>
         </form>
+
+        <div
+          className="card"
+          style={{
+            marginTop: 24,
+            padding: '24px 28px',
+            borderRadius: 10,
+            boxShadow: '0 2px 8px rgba(0,0,0,0.08)',
+            background: '#fff',
+          }}
+        >
+          <h3 style={{ marginTop: 0, marginBottom: 12, fontSize: '1.1rem', fontWeight: 600, color: '#1e3a5f' }}>
+            صدور تسهیل‌شده فعالیت و اشتغال
+          </h3>
+          <p style={{ marginTop: 0, color: '#475569', lineHeight: 1.8 }}>
+            با فعال بودن این گزینه، متقاضی برای صدور پروانه فعالیت و پروانه اشتغال فقط کد ملی یا شناسه ملی، VIN یا پلاک، ظرفیت، رسته فعالیت را وارد می‌کند و بدون مدرک به پرداخت می‌رسد. پس از تکمیل بقیه اطلاعات و مدارک، پرونده با دکمه ارسال جهت بررسی به کارتابل کارشناس می‌رود. تمدید، تغییر و پروانه بهره‌برداری مثل قبل می‌مانند.
+          </p>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
+            <input
+              type="checkbox"
+              checked={facilitatedEnabled}
+              onChange={e => setFacilitatedEnabled(e.target.checked)}
+            />
+            فعال بودن صدور تسهیل‌شده
+          </label>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={facilitatedSaving}
+            onClick={async () => {
+              setFacilitatedSaving(true);
+              setFacilitatedNote('');
+              try {
+                await api.put('/api/site-settings/facilitated-issuance', { enabled: facilitatedEnabled });
+                setFacilitatedNote(facilitatedEnabled ? 'صدور تسهیل‌شده فعال شد.' : 'صدور تسهیل‌شده غیرفعال شد. پرونده‌های قبلی مسیر خود را ادامه می‌دهند.');
+              } catch (err) {
+                setFacilitatedNote(err?.response?.data?.message || 'ذخیره تنظیم انجام نشد');
+              } finally {
+                setFacilitatedSaving(false);
+              }
+            }}
+          >
+            {facilitatedSaving ? 'در حال ذخیره...' : 'ذخیره این تنظیم'}
+          </button>
+          {facilitatedNote && <div style={{ marginTop: 12, color: '#1e3a5f' }}>{facilitatedNote}</div>}
+        </div>
 
         <div
           className="card"

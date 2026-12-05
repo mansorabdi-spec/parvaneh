@@ -171,6 +171,56 @@ export default function Home() {
 
         <div
           style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+            gap: '16px',
+            marginBottom: '40px',
+            position: 'relative',
+            zIndex: 1,
+            pointerEvents: showNotice ? 'none' : 'auto'
+          }}
+        >
+          <Link to="/licenses/activity/issue?facilitated=1" style={{ textDecoration: 'none' }}>
+            <div
+              style={{
+                background: 'white',
+                padding: '20px 24px',
+                borderRadius: '12px',
+                color: '#1f2937',
+                border: '1px solid #c7d2fe',
+                boxShadow: '0 2px 4px rgba(0,0,0,0.06)',
+                cursor: 'pointer'
+              }}
+            >
+              <h3 style={{ fontSize: '18px', margin: '0 0 8px' }}>صدور تسهیل‌شده پروانه فعالیت</h3>
+              <p style={{ fontSize: '14px', color: '#6b7280', margin: 0 }}>
+                ثبت با حداقل اطلاعات و رفتن به پرداخت؛ تکمیل بقیه فیلدها و مدارک بعد از پرداخت
+              </p>
+            </div>
+          </Link>
+
+          <Link to="/licenses/employment/issue?facilitated=1" style={{ textDecoration: 'none' }}>
+            <div
+              style={{
+                background: 'white',
+                padding: '20px 24px',
+                borderRadius: '12px',
+                color: '#1f2937',
+                border: '1px solid #fecdd3',
+                boxShadow: '0 2px 4px rgba(0,0,0,0.06)',
+                cursor: 'pointer'
+              }}
+            >
+              <h3 style={{ fontSize: '18px', margin: '0 0 8px' }}>صدور تسهیل‌شده پروانه اشتغال</h3>
+              <p style={{ fontSize: '14px', color: '#6b7280', margin: 0 }}>
+                ثبت با حداقل اطلاعات و رفتن به پرداخت؛ تکمیل بقیه فیلدها و مدارک بعد از پرداخت
+              </p>
+            </div>
+          </Link>
+        </div>
+
+        <div
+          style={{
             background: '#f9fafb',
             padding: '32px',
             borderRadius: '12px',
