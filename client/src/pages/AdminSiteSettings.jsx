@@ -123,8 +123,9 @@ export default function AdminSiteSettings() {
     setPackageNote('');
     try {
       const response = await api.get('/api/site-settings/pos/kiosk-package', {
-        params: { site: kioskSite.trim() },
+        params: { site: kioskSite.trim(), v: Date.now() },
         responseType: 'blob',
+        headers: { 'Cache-Control': 'no-cache' },
       });
       const blob = new Blob([response.data], { type: 'application/zip' });
       const url = URL.createObjectURL(blob);

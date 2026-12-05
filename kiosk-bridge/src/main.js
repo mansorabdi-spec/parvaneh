@@ -1,8 +1,11 @@
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { confirmPairing, readDeviceStatus, sendPurchaseToDevice, startPairing } from './device.js';
 import { getPcPosPublicSettings, savePcPosSettings } from './pcpos.config.js';
+
+const LOCAL_PORT = 17831;
 
 function loadEnv(file) {
   let text = '';
@@ -36,6 +39,14 @@ function serverUrl() {
 
 function bridgeKey() {
   return String(process.env.PCPOS_BRIDGE_KEY || '');
+}
+
+function deviceNo() {
+  const raw = String(process.env.PCPOS_DEVICE_NO ?? '1').trim();
+  if (!/^\d+$/.test(raw)) return null;
+  const number = Number(raw);
+  if (!Number.isInteger(number) || number < 1 || number > 999) return null;
+  return number;
 }
 
 async function postJson(apiPath, body) {
@@ -85,9 +96,49 @@ function linkError(error) {
 async function heartbeat() {
   const settings = getPcPosPublicSettings();
   await postJson('/api/pos-bridge/heartbeat', {
+    deviceNo: deviceNo(),
     host: settings.host,
     port: settings.port,
     paired: settings.paired,
+  });
+}
+
+function startLocalInfo() {
+  const server = http.createServer((req, res) => {
+    const origin = req.headers.origin || '*';
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    const pathName = String(req.url || '').split('?')[0];
+    if (req.method === 'GET' && (pathName === '/' || pathName === '/pos')) {
+      const settings = getPcPosPublicSettings();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        deviceNo: deviceNo(),
+        host: settings.host,
+        port: settings.port,
+        paired: settings.paired,
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(LOCAL_PORT, '127.0.0.1', () => {
+    console.log(`شماره این کارتخوان ${deviceNo()} است. مرورگر همین رایانه از درگاه ${LOCAL_PORT} می‌پرسد.`);
+  });
+  server.on('error', (error) => {
+    console.log(error.code === 'EADDRINUSE'
+      ? `درگاه محلی ${LOCAL_PORT} اشغال است. یک برنامه اتصال دیگر روی این رایانه روشن است.`
+      : `مرورگر این رایانه نمی‌تواند شماره کارتخوان را بپرسد: ${error.message}`);
   });
 }
 
@@ -114,8 +165,13 @@ async function main() {
     console.log('آدرس سامانه یا کلید مشترک در فایل تنظیم کامل نیست.');
     process.exit(1);
   }
+  if (!deviceNo()) {
+    console.log('شماره دستگاه در فایل تنظیم باید عددی از ۱ تا ۹۹۹ باشد. مقدار PCPOS_DEVICE_NO را درست کنید.');
+    process.exit(1);
+  }
   console.log('برنامه اتصال کارتخوان روشن شد.');
   console.log(serverUrl());
+  startLocalInfo();
   try {
     const address = new URL(serverUrl());
     if (address.port === '4000' || address.port === '4001') {
@@ -136,7 +192,7 @@ async function main() {
           console.log('سامانه پاسخ داد.');
         }
       }
-      const { job } = await postJson('/api/pos-bridge/claim', {});
+      const { job } = await postJson('/api/pos-bridge/claim', { deviceNo: deviceNo() });
       if (!job) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
         continue;

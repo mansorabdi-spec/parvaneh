@@ -14,10 +14,19 @@ import {
   deleteOfflinePayment,
   getPaymentsByRequestId
 } from '../../controllers/payments.controller.js';
+import {
+  getPcPosTransaction,
+  inquiryPcPos,
+  payWithPcPos,
+} from '../../controllers/paymentPos.controller.js';
 
 const router = Router();
 
 // Allow agents (کارگزار/بهره بردار) to create payments for requests they submitted on behalf of others
+router.post('/pos/purchase', authRequired, payWithPcPos);
+router.get('/pos/transactions/:id', authRequired, getPcPosTransaction);
+router.post('/pos/inquiry', authRequired, inquiryPcPos);
+
 router.post('/', authRequired, (req, res, next) => {
   const userRole = req.user?.role;
   if (userRole === 'Agent' || userRole === 'کارگزار (بهره بردار)') {

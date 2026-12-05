@@ -1,4 +1,5 @@
 import { getPool, sql } from '../lib/db.js';
+import { ensureFacilitatedSchema } from '../lib/facilitatedIssue.js';
 
 // ---------------- Get Request Details by Tracking Number -----------------
 export async function getRequestByTracking(req, res, next) {
@@ -7,6 +8,7 @@ export async function getRequestByTracking(req, res, next) {
     if (!trackingNo) return res.status(400).json({ message: 'Missing trackingNo' });
 
     const pool = await getPool();
+    await ensureFacilitatedSchema(pool);
     const result = await pool.request()
       .input('TrackingNo', sql.NVarChar(30), trackingNo)
       .query(`
@@ -27,11 +29,15 @@ export async function getRequestByTracking(req, res, next) {
           r.CreatedAt,
           r.TonnageFromTon,
           r.TonnageToTon,
+          r.IsFacilitated,
+          r.CompletionStatus,
+          d.CapacityTon AS DraftCapacityTon,
           lt.Name as LicenseTypeName,
           ot.Name as OperationTypeName
         FROM VehicleRequests r
         LEFT JOIN LookupValue lt ON r.LicenseTypeId = lt.Id
         LEFT JOIN LookupValue ot ON r.OperationTypeId = ot.Id
+        LEFT JOIN RequestIssuanceDraft d ON d.RequestID = r.RequestID
         WHERE r.TrackingNo = @TrackingNo
         ORDER BY r.RequestID DESC
       `);
@@ -54,6 +60,7 @@ export async function getRequestDetails(req, res, next) {
     if (!requestId) return res.status(400).json({ message: 'Missing requestId' });
 
     const pool = await getPool();
+    await ensureFacilitatedSchema(pool);
     const result = await pool.request()
       .input('RequestID', sql.BigInt, requestId)
       .query(`
@@ -74,11 +81,15 @@ export async function getRequestDetails(req, res, next) {
           r.CreatedAt,
           r.TonnageFromTon,
           r.TonnageToTon,
+          r.IsFacilitated,
+          r.CompletionStatus,
+          d.CapacityTon AS DraftCapacityTon,
           lt.Name as LicenseTypeName,
           ot.Name as OperationTypeName
         FROM VehicleRequests r
         LEFT JOIN LookupValue lt ON r.LicenseTypeId = lt.Id
         LEFT JOIN LookupValue ot ON r.OperationTypeId = ot.Id
+        LEFT JOIN RequestIssuanceDraft d ON d.RequestID = r.RequestID
         WHERE r.RequestID = @RequestID
       `);
 

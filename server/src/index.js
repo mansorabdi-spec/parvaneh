@@ -12,6 +12,7 @@ import { ensureApplicantLicensePages } from './lib/ensureApplicantLicensePages.j
 import { ensureSiteSettingsPage } from './lib/ensureSiteSettingsPage.js';
 import { ensureOnlinePaymentChannel } from './lib/ensureOnlinePaymentChannel.js';
 import { ensureOfflinePayType } from './lib/ensureOfflinePayType.js';
+import { ensureFacilitatedSchema } from './lib/facilitatedIssue.js';
 import { renameDeputyAdminRole } from './lib/renameSuperadminRole.js';
 import { dbErrorHandler } from './middleware/dbErrorHandler.js';
 
@@ -136,6 +137,12 @@ const server = app.listen(port, async () => {
       await ensureOfflinePayType(pool);
     } catch (offlinePayTypeError) {
       console.error('✗ Failed to ensure offline payment type:', offlinePayTypeError.message);
+    }
+    try {
+      const pool = await getPool();
+      await ensureFacilitatedSchema(pool);
+    } catch (facilitatedError) {
+      console.error('✗ Failed to ensure facilitated issuance schema:', facilitatedError.message);
     }
     const env = process.env.NODE_ENV || 'development';
     console.log(`✓ Server is running on port ${port}`);

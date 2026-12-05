@@ -4,14 +4,22 @@ import { fileURLToPath } from 'url';
 import { getPool, sql } from '../lib/db.js';
 import { ensureOnlinePaymentChannel } from '../lib/ensureOnlinePaymentChannel.js';
 import { initializeWorkflow } from './workflow.controller.js';
+import { markFacilitatedPaidAwaitingCompletion } from '../lib/facilitatedIssue.js';
 import { savePcPosSettings } from '../modules/pcpos/pcpos.config.js';
 import { confirmPairing, inquiry, paymentInProgress, releaseStalePurchase, startPairing, startPurchase } from '../modules/pcpos/pcpos.service.js';
 import { getLatestPurchaseByRequestId, getTransaction, insertTransaction, updateTransaction } from '../modules/pcpos/pcpos.store.js';
 import {
   bridgeModeEnabled,
+  bridgePurchaseBlock,
+  deviceHasOpenPurchase,
   enqueueJob,
   findOpenPurchase,
+  findPurchaseDeviceNo,
+  getDeviceLink,
   getPosConnectionView,
+  normalizeDeviceNo,
+  pendingPurchaseMessage,
+  resolvePurchaseDevice,
   runOnBridge,
 } from '../modules/pcpos/pcpos.bridge.js';
 
@@ -514,6 +522,8 @@ async function activateWorkflowStep(pool, { requestId, userId, fromStatus, step 
 
 async function advanceWorkflowAfterCardPayment(pool, request, userId) {
   const requestId = request.RequestID;
+  const deferred = await markFacilitatedPaidAwaitingCompletion(pool, requestId, userId);
+  if (deferred) return;
   const requestStatus = request.RequestStatus;
   const workflowCheck = await pool.request()
     .input('RequestID', sql.BigInt, requestId)
@@ -619,21 +629,8 @@ function readNationalCode(value) {
   return nationalCode;
 }
 
-export async function payKioskWithPos(req, res) {
+async function beginCardPurchase(res, { pool, request, userId, deviceNo }) {
   try {
-    const nationalCode = readNationalCode(req.body?.nationalCode);
-    const requestId = Number(req.body?.requestId);
-    if (!Number.isSafeInteger(requestId) || requestId <= 0) {
-      return res.status(400).json({ message: 'پرونده پرداخت نامعتبر است' });
-    }
-
-    const pool = await getPool();
-    const user = await findKioskUser(pool, nationalCode);
-    if (!user) return res.status(404).json({ message: 'کاربری با این کد ملی یافت نشد' });
-
-    const request = await findPayableRequest(pool, user.Id, requestId);
-    if (!request) return res.status(404).json({ message: 'این پرونده قابل پرداخت نیست' });
-
     const trainingFee = await getTrainingFee(pool);
     const amounts = await computePayableAmount(pool, request, trainingFee);
     const amount = Math.round(Number(amounts.payableAmount) || 0);
@@ -645,7 +642,7 @@ export async function payKioskWithPos(req, res) {
     if (latest?.Outcome === 'success') {
       await recordCardPayment(pool, {
         request,
-        userId: user.Id,
+        userId,
         amount,
         rrn: latest.Rrn,
         stan: latest.Stan,
@@ -696,26 +693,31 @@ export async function payKioskWithPos(req, res) {
     }
 
     if (bridgeModeEnabled()) {
-      const link = await getPosConnectionView();
-      if (!link.online) {
+      const resolved = await resolvePurchaseDevice(deviceNo);
+      if (!resolved.deviceNo) {
         return res.json(posPayload({
           outcome: 'failed',
-          message: 'رایانه کنار کارتخوان به سامانه وصل نیست. مبلغی ارسال نشده است.',
-          shouldInquiry: false,
-          shouldRetry: true,
-          responseCode: '',
-        }, { amount, paid: false }));
-      }
-      if (!link.paired) {
-        return res.json(posPayload({
-          outcome: 'failed',
-          needsPairing: true,
-          message: 'کارتخوان هنوز جفت نشده است. از تنظیمات سایت یک بار کد را وارد کنید. مبلغی ارسال نشده است.',
+          message: 'برنامه اتصال کارتخوان روی این رایانه روشن نیست. مبلغی ارسال نشده است.',
           shouldInquiry: false,
           shouldRetry: false,
           responseCode: '',
         }, { amount, paid: false }));
       }
+      const link = resolved.device?.deviceNo === resolved.deviceNo
+        ? resolved.device
+        : await getDeviceLink(resolved.deviceNo);
+      const block = bridgePurchaseBlock(link);
+      if (block) {
+        return res.json(posPayload({
+          outcome: 'failed',
+          needsPairing: Boolean(link?.online && !link?.paired),
+          message: block,
+          shouldInquiry: false,
+          shouldRetry: !link?.online,
+          responseCode: '',
+        }, { amount, paid: false }));
+      }
+      const busy = await deviceHasOpenPurchase(resolved.deviceNo);
       const transactionId = await insertTransaction({
         kind: 'purchase',
         messageId: '0',
@@ -734,14 +736,17 @@ export async function payKioskWithPos(req, res) {
         amount,
         invoiceNumber: invoiceNumberFor(request),
         requestId: request.RequestID,
-        userId: user.Id,
+        userId,
         vehicleId: request.VehicleID ?? null,
         trackingNo: String(request.TrackingNo || ''),
-      }, request.RequestID);
+        deviceNo: resolved.deviceNo,
+      }, request.RequestID, resolved.deviceNo);
       return res.json(posPayload({
         outcome: 'pending',
         transactionId,
-        message: 'مبلغ برای کارتخوان فرستاده شد. کارت را بکشید و رمز را وارد کنید.',
+        message: busy
+          ? `کارتخوان شماره ${resolved.deviceNo} مشغول پرداخت دیگری است. این پرداخت در نوبت همان دستگاه می‌ماند.`
+          : `مبلغ برای کارتخوان شماره ${resolved.deviceNo} فرستاده شد. کارت را بکشید و رمز را وارد کنید.`,
         shouldInquiry: false,
         shouldRetry: false,
         responseCode: '',
@@ -766,7 +771,7 @@ export async function payKioskWithPos(req, res) {
       try {
         await recordCardPayment(pool, {
           request,
-          userId: user.Id,
+          userId,
           amount,
           rrn: result.rrn,
           stan: result.stan,
@@ -790,6 +795,35 @@ export async function payKioskWithPos(req, res) {
     });
   }
 }
+
+export async function payKioskWithPos(req, res) {
+  try {
+    const nationalCode = readNationalCode(req.body?.nationalCode);
+    const requestId = Number(req.body?.requestId);
+    if (!Number.isSafeInteger(requestId) || requestId <= 0) {
+      return res.status(400).json({ message: 'پرونده پرداخت نامعتبر است' });
+    }
+
+    const pool = await getPool();
+    const user = await findKioskUser(pool, nationalCode);
+    if (!user) return res.status(404).json({ message: 'کاربری با این کد ملی یافت نشد' });
+
+    const request = await findPayableRequest(pool, user.Id, requestId);
+    if (!request) return res.status(404).json({ message: 'این پرونده قابل پرداخت نیست' });
+
+    await beginCardPurchase(res, { pool, request, userId: user.Id, deviceNo: req.body?.deviceNo });
+  } catch (error) {
+    posLog(`[kiosk-pos] purchase failed: ${error.stack || error.message}`);
+    if (res.headersSent) return;
+    return res.status(error.status || 500).json({
+      outcome: 'failed',
+      message: error.message || 'خطای داخلی سرور',
+      shouldRetry: false,
+      shouldInquiry: false
+    });
+  }
+}
+
 
 export async function getKioskPosTransaction(req, res, next) {
   try {
@@ -815,10 +849,11 @@ export async function getKioskPosTransaction(req, res, next) {
     if (!request) return res.status(404).json({ message: 'این تراکنش به پرونده شما تعلق ندارد' });
 
     if (stored.Outcome === 'pending') {
+      const waiting = bridgeModeEnabled() ? await pendingPurchaseMessage(stored.Id) : null;
       return res.json({
         outcome: 'pending',
         transactionId: stored.Id,
-        message: 'مبلغ روی کارتخوان است. کارت را بکشید و رمز را وارد کنید.',
+        message: waiting || 'مبلغ روی کارتخوان است. کارت را بکشید و رمز را وارد کنید.',
         shouldInquiry: false,
         shouldRetry: false,
         amount: stored.Amount == null ? null : Number(stored.Amount)
@@ -895,9 +930,16 @@ export async function inquiryKioskPos(req, res, next) {
       return res.status(404).json({ message: 'این تراکنش به پرونده شما تعلق ندارد' });
     }
 
-    const result = bridgeModeEnabled()
-      ? await runOnBridge('inquiry', { transactionId }, 20000, stored.RequestId)
-      : await inquiry({ transactionId });
+    let result;
+    if (bridgeModeEnabled()) {
+      const deviceNo = await findPurchaseDeviceNo(transactionId);
+      if (!deviceNo) {
+        return res.status(503).json({ message: 'شماره کارتخوان این پرداخت مشخص نیست. مبلغی دوباره ارسال نشده است.' });
+      }
+      result = await runOnBridge('inquiry', { transactionId }, 20000, stored.RequestId, deviceNo);
+    } else {
+      result = await inquiry({ transactionId });
+    }
     if (result?.offline || result?.timedOut) {
       return res.status(503).json({ message: result.message || 'استعلام به کارتخوان نرسید' });
     }
@@ -969,15 +1011,21 @@ export async function getKioskPosSettings(_req, res) {
   }
 }
 
+function bridgeDeviceNo(req) {
+  return normalizeDeviceNo(req.body?.deviceNo);
+}
+
 export async function saveKioskPosSettings(req, res) {
   try {
     if (bridgeModeEnabled()) {
+      const deviceNo = bridgeDeviceNo(req);
+      if (!deviceNo) return res.status(400).json({ message: 'شماره کارتخوان را از فهرست انتخاب کنید' });
       const result = await runOnBridge('settings', {
         host: req.body?.host,
         port: req.body?.port,
-      }, 20000);
+      }, 20000, null, deviceNo);
       const status = result.ok ? 200 : 503;
-      return res.status(status).json(result);
+      return res.status(status).json({ ...result, deviceNo });
     }
     const saved = savePcPosSettings({
       host: req.body?.host,
@@ -996,11 +1044,15 @@ export async function saveKioskPosSettings(req, res) {
   }
 }
 
-export async function pairKioskPos(_req, res) {
+export async function pairKioskPos(req, res) {
   try {
-    const result = bridgeModeEnabled()
-      ? await runOnBridge('pair', {}, 20000)
-      : await startPairing();
+    if (bridgeModeEnabled()) {
+      const deviceNo = bridgeDeviceNo(req);
+      if (!deviceNo) return res.status(400).json({ message: 'شماره کارتخوان را از فهرست انتخاب کنید' });
+      const result = await runOnBridge('pair', {}, 20000, null, deviceNo);
+      return res.status(result.ok ? 200 : 409).json({ ...result, deviceNo });
+    }
+    const result = await startPairing();
     res.status(result.ok ? 200 : 409).json(result);
   } catch (error) {
     res.status(error.status || 500).json({ ok: false, message: error.message || 'جفت‌سازی شروع نشد' });
@@ -1009,9 +1061,13 @@ export async function pairKioskPos(_req, res) {
 
 export async function confirmKioskPos(req, res) {
   try {
-    const result = bridgeModeEnabled()
-      ? await runOnBridge('confirm', { code: req.body?.code }, 20000)
-      : await confirmPairing(req.body?.code);
+    if (bridgeModeEnabled()) {
+      const deviceNo = bridgeDeviceNo(req);
+      if (!deviceNo) return res.status(400).json({ message: 'شماره کارتخوان را از فهرست انتخاب کنید' });
+      const result = await runOnBridge('confirm', { code: req.body?.code }, 20000, null, deviceNo);
+      return res.status(result.ok ? 200 : 400).json({ ...result, deviceNo });
+    }
+    const result = await confirmPairing(req.body?.code);
     res.status(result.ok ? 200 : 400).json(result);
   } catch (error) {
     res.status(error.status || 500).json({ ok: false, message: error.message || 'تأیید جفت‌سازی ناموفق بود' });

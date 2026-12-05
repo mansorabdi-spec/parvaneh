@@ -4,6 +4,7 @@ import { getPool, sql } from '../lib/db.js';
 import { ensureOnlinePaymentChannel } from '../lib/ensureOnlinePaymentChannel.js';
 import { ensureOfflinePayType } from '../lib/ensureOfflinePayType.js';
 import { initializeWorkflow } from './workflow.controller.js';
+import { markFacilitatedPaidAwaitingCompletion } from '../lib/facilitatedIssue.js';
 
 const PAYABLE_REQUEST_STATUSES = ['Pending', 'AwaitingPayment'];
 
@@ -233,7 +234,10 @@ export async function createOfflinePayment(req, res, next) {
         .input('RequestID', sql.BigInt, requestId)
         .query(`SELECT COUNT(*) AS Count FROM RequestWorkflowSteps WHERE RequestID = @RequestID AND StepOrder > 0`);
       
-      if (workflowCheck.recordset[0].Count > 0) {
+      const deferredOffline = await markFacilitatedPaidAwaitingCompletion(pool, requestId, submittedByUserId);
+      if (deferredOffline) {
+        console.log(`⏸️ Facilitated request ${requestId} paid offline; expert referral waits for completion`);
+      } else if (workflowCheck.recordset[0].Count > 0) {
         // Workflow steps already exist
         
         // Check if this is an exploitation license in AwaitingPayment status
@@ -1022,8 +1026,11 @@ export async function verifyPayment(req, res, next) {
             
             console.log(`   - Workflow steps count (total): ${workflowCheck.recordset[0].Count}`);
             
-            // Only initialize workflow if it doesn't exist yet (no steps at all)
-            if (workflowCheck.recordset[0].Count === 0) {
+            const deferredOnline = await markFacilitatedPaidAwaitingCompletion(pool, requestId, userId);
+            // Facilitated issuance stays with the applicant until fields and documents are complete.
+            if (deferredOnline) {
+              console.log(`⏸️ Facilitated request ${requestId} paid online; expert referral waits for completion`);
+            } else if (workflowCheck.recordset[0].Count === 0) {
               console.log(`💳 Online payment verified for request ${requestId}, initializing workflow`);
               // Online payment - skip financial expert step
               await initializeWorkflow(requestId, userId, pool, 'online');

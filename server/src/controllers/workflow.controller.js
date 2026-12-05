@@ -18,6 +18,24 @@ function normalizeRoleName(value) {
     .replace(/\u0643/g, '\u06a9');
 }
 
+// Own submissions belong to the applicant cartable. Expert roles only see the
+// step that is currently pending for them (for example unpaid cases must not
+// appear in کارشناس مالی while every workflow step is still NotStarted).
+const APPLICANT_INBOX_ROLES = new Set([
+  'کاربر مستقل',
+  'کارگزار (بهره بردار)',
+  'Agent',
+  'User',
+  'کاربر',
+].map((role) => normalizeRoleName(role)));
+
+function includesOwnRequests(role) {
+  const name = normalizeRoleName(role);
+  if (APPLICANT_INBOX_ROLES.has(name)) return true;
+  const lower = name.toLowerCase();
+  return lower === 'admin' || lower === 'superadmin';
+}
+
 function isWorkflowAdmin(user) {
   const names = [user?.role, ...(Array.isArray(user?.roles) ? user.roles : [])]
   return names.some((role) => {
@@ -282,8 +300,13 @@ export async function getMyInbox(req, res, next) {
       // Continue without workflow tasks if error occurs
     }
     
-    // Query 2: User's own submitted requests (increased limit to show all user requests)
-    // Using subquery instead of CTE to avoid SQL Server syntax issues
+    // Query 2: User's own submitted requests.
+    // Only the applicant role should see these. An expert cartable is limited
+    // to the current pending step for that role.
+    let myRequests = [];
+    if (!includesOwnRequests(currentRole)) {
+      console.log(`⏭️ Skipping own submitted requests for role: ${currentRole}`);
+    } else {
     const myRequestsQuery = `
       SELECT 
         NULL AS WorkflowStepId,
@@ -345,13 +368,13 @@ export async function getMyInbox(req, res, next) {
     myRequestsRequest.input('UserId', sql.Int, userId);
     myRequestsRequest.timeout = 10000; // 10 seconds
     
-    let myRequests = [];
     try {
       const myRequestsResult = await myRequestsRequest.query(myRequestsQuery);
       myRequests = myRequestsResult.recordset || [];
     } catch (err) {
       console.error('⚠️ My requests query timeout, skipping user requests:', err.message);
       // Continue without user requests if timeout occurs
+    }
     }
     
     // Combine results and remove duplicates
@@ -2309,15 +2332,25 @@ export async function updateRequest(req, res, next) {
     const hasAdmin = userRoles.includes('Admin');
     const hasDeputyAdmin = userRoles.includes('superadmin');
     
-    // Check if user has permission to edit requests
-    if (!hasAdmin && !hasDeputyAdmin) {
-      return res.status(403).json({ 
-        message: 'شما اجازه ویرایش این درخواست را ندارید',
-        error: 'Access denied: You do not have permission to edit this request'
-      });
-    }
-    
     if (!requestId) return res.status(400).json({ message: 'Missing requestId' });
+
+    // Admin can edit any request. The submitter can finish a paid facilitated
+    // case that is still waiting for the remaining fields and documents.
+    if (!hasAdmin && !hasDeputyAdmin) {
+      const ownerResult = await pool.request()
+        .input('RequestID', sql.BigInt, requestId)
+        .query(`SELECT SubmittedByUserId, Status FROM VehicleRequests WHERE RequestID = @RequestID`);
+      const ownerRow = ownerResult.recordset[0];
+      const isOwnerCompleting = ownerRow
+        && Number(ownerRow.SubmittedByUserId) === Number(userId)
+        && ownerRow.Status === 'PaidAwaitingCompletion';
+      if (!isOwnerCompleting) {
+        return res.status(403).json({ 
+          message: 'شما اجازه ویرایش این درخواست را ندارید',
+          error: 'Access denied: You do not have permission to edit this request'
+        });
+      }
+    }
     
     const { error, value } = updateRequestSchema.validate(req.body);
     if (error) return res.status(400).json({ message: error.details[0].message });
