@@ -496,8 +496,16 @@ export default function AdminSiteSettings() {
           </label>
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-green"
             disabled={facilitatedSaving}
+            style={{
+              background: '#28a745',
+              color: '#fff',
+              padding: '10px 24px',
+              fontWeight: 700,
+              borderRadius: 8,
+              border: 'none',
+            }}
             onClick={async () => {
               setFacilitatedSaving(true);
               setFacilitatedNote('');
