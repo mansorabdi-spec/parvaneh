@@ -5,6 +5,8 @@ import { ensureOnlinePaymentChannel } from '../lib/ensureOnlinePaymentChannel.js
 import { ensureOfflinePayType } from '../lib/ensureOfflinePayType.js';
 import { initializeWorkflow } from './workflow.controller.js';
 import { markFacilitatedPaidAwaitingCompletion } from '../lib/facilitatedIssue.js';
+import { scheduleOfflineReceiptCheck } from '../lib/offlineReceiptCheck.js';
+import { formatStoredPayDate } from '../lib/receiptMatch.js';
 
 const PAYABLE_REQUEST_STATUSES = ['Pending', 'AwaitingPayment'];
 
@@ -190,7 +192,7 @@ export async function createOfflinePayment(req, res, next) {
       .input('TrackingNo', sql.NVarChar(30), value.trackingNo)
       .input('Amount', sql.Int, value.amount)
       .input('CalculatedAmount', sql.BigInt, value.calculatedAmount ?? value.amount)
-      .input('PayDate', sql.NVarChar(10), value.payDate)
+      .input('PayDate', sql.NVarChar(10), formatStoredPayDate(value.payDate))
       .input('ReceiptNo', sql.NVarChar(50), value.receiptNo)
       .input('Description', sql.NVarChar(sql.MAX), value.description ?? null)
       .input('BankName', sql.NVarChar(100), value.bankName ?? null)
@@ -215,6 +217,7 @@ export async function createOfflinePayment(req, res, next) {
               )`);
     
     // Activate workflow after successful offline payment
+    let scheduleReceiptCheck = false;
     if (requestId) {
       console.log(`💳 Offline payment received for request ${requestId}, activating workflow`);
       
@@ -238,6 +241,7 @@ export async function createOfflinePayment(req, res, next) {
       if (deferredOffline) {
         console.log(`⏸️ Facilitated request ${requestId} paid offline; expert referral waits for completion`);
       } else if (workflowCheck.recordset[0].Count > 0) {
+        scheduleReceiptCheck = true;
         // Workflow steps already exist
         
         // Check if this is an exploitation license in AwaitingPayment status
@@ -321,7 +325,12 @@ export async function createOfflinePayment(req, res, next) {
         // Initialize workflow using the old method
         console.log(`📝 No workflow steps found, initializing workflow for request ${requestId}`);
         await initializeWorkflow(requestId, submittedByUserId, pool, 'offline');
+        scheduleReceiptCheck = true;
       }
+    }
+
+    if (scheduleReceiptCheck && value.payType !== 'پوز' && attachmentBinary) {
+      scheduleOfflineReceiptCheck(requestId);
     }
     
     return res.status(201).json(r.recordset[0]);

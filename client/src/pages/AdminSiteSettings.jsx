@@ -13,6 +13,9 @@ export default function AdminSiteSettings() {
   const [facilitatedEnabled, setFacilitatedEnabled] = useState(false);
   const [facilitatedSaving, setFacilitatedSaving] = useState(false);
   const [facilitatedNote, setFacilitatedNote] = useState('');
+  const [autoReceiptEnabled, setAutoReceiptEnabled] = useState(true);
+  const [autoReceiptSaving, setAutoReceiptSaving] = useState(false);
+  const [autoReceiptNote, setAutoReceiptNote] = useState('');
 
   // POS device settings. Address and pairing token are files on the server, not SiteSettings rows.
   const [posHost, setPosHost] = useState('');
@@ -47,6 +50,7 @@ export default function AdminSiteSettings() {
       setPopupEnabled(map['popup_enabled'] === '1');
       setPopupMessage(map['popup_message'] || '');
       setFacilitatedEnabled(String(map['facilitated_issuance_enabled'] || '').trim() === '1');
+      setAutoReceiptEnabled(String(map['auto_nonpos_receipt_approval'] ?? '1').trim() !== '0');
     } catch (e) {
       setError(e?.response?.data?.message || 'خطا در دریافت تنظیمات');
     }
@@ -522,6 +526,62 @@ export default function AdminSiteSettings() {
             {facilitatedSaving ? 'در حال ذخیره...' : 'ذخیره این تنظیم'}
           </button>
           {facilitatedNote && <div style={{ marginTop: 12, color: '#1e3a5f' }}>{facilitatedNote}</div>}
+        </div>
+
+        <div
+          className="card"
+          style={{
+            marginTop: 24,
+            padding: '24px 28px',
+            borderRadius: 10,
+            boxShadow: '0 2px 8px rgba(0,0,0,0.08)',
+            background: '#fff',
+          }}
+        >
+          <h3 style={{ marginTop: 0, marginBottom: 12, fontSize: '1.1rem', fontWeight: 600, color: '#1e3a5f' }}>
+            تایید خودکار فیش غیر از پوز
+          </h3>
+          <p style={{ marginTop: 0, color: '#475569', lineHeight: 1.8 }}>
+            با فعال بودن این گزینه، اگر پرداخت غیر از پوز باشد و مبلغ، شماره رسید و تاریخ فیش یکسان باشند، سامانه به‌جای کارشناس مالی پرونده را تایید می‌کند. با غیرفعال کردن، پرونده نزد کارشناس مالی می‌ماند.
+          </p>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
+            <input
+              type="checkbox"
+              checked={autoReceiptEnabled}
+              onChange={e => setAutoReceiptEnabled(e.target.checked)}
+            />
+            فعال بودن تایید خودکار فیش غیر از پوز
+          </label>
+          <button
+            type="button"
+            className="btn btn-green"
+            disabled={autoReceiptSaving}
+            style={{
+              background: '#28a745',
+              color: '#fff',
+              padding: '10px 24px',
+              fontWeight: 700,
+              borderRadius: 8,
+              border: 'none',
+            }}
+            onClick={async () => {
+              setAutoReceiptSaving(true);
+              setAutoReceiptNote('');
+              try {
+                await api.put('/api/site-settings/auto-receipt-approval', { enabled: autoReceiptEnabled });
+                setAutoReceiptNote(autoReceiptEnabled
+                  ? 'تایید خودکار فیش غیر از پوز فعال شد.'
+                  : 'تایید خودکار فیش غیر از پوز غیرفعال شد. پرونده‌ها نزد کارشناس مالی می‌مانند.');
+              } catch (err) {
+                setAutoReceiptNote(err?.response?.data?.message || 'ذخیره تنظیم انجام نشد');
+              } finally {
+                setAutoReceiptSaving(false);
+              }
+            }}
+          >
+            {autoReceiptSaving ? 'در حال ذخیره...' : 'ذخیره این تنظیم'}
+          </button>
+          {autoReceiptNote && <div style={{ marginTop: 12, color: '#1e3a5f' }}>{autoReceiptNote}</div>}
         </div>
 
         <div

@@ -79,6 +79,7 @@ export default function DynamicNav({ token }) {
   const hasAnyReportPages = token && (
     hasAccess('admin_reports_activity_licenses') ||
     hasAccess('admin_reports_comprehensive') ||
+    hasAccess('admin_reports_auto_receipt') ||
     hasAccess('admin_print_statistics') ||
     hasAccess('admin_license_history')
   );
@@ -234,6 +235,7 @@ export default function DynamicNav({ token }) {
           <div className="submenu">
             <ProtectedLink to="/admin/reports/activity-licenses" pageKey="admin_reports_activity_licenses">گزارشات پروانه فعالیت</ProtectedLink>
             <ProtectedLink to="/admin/reports/comprehensive" pageKey="admin_reports_comprehensive">گزارش جامع</ProtectedLink>
+            <ProtectedLink to="/admin/reports/auto-receipt-approvals" pageKey="admin_reports_auto_receipt">تایید خودکار فیش</ProtectedLink>
             <ProtectedLink to="/admin/print-statistics" pageKey="admin_print_statistics">آمار چاپ پروانه‌ها</ProtectedLink>
             <ProtectedLink to="/admin/license-history" pageKey="admin_license_history">تاریخچه پروانه‌ها</ProtectedLink>
           </div>

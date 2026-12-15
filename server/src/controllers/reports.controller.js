@@ -5,6 +5,7 @@ import {
   buildExcelXml,
   statusLabel
 } from '../lib/comprehensiveReport.js';
+import { queryAutoReceiptApprovals } from '../lib/autoReceiptApprovalReport.js';
 
 // Get all activity license reports (vehicles with person and contact info)
 export async function getActivityLicenseReports(req, res, next) {
@@ -193,6 +194,17 @@ export async function postComprehensiveReport(req, res, next) {
       page: result.page,
       pageSize: result.pageSize
     });
+  } catch (e) {
+    if (e.statusCode) return res.status(e.statusCode).json({ message: e.message });
+    next(e);
+  }
+}
+
+export async function getAutoReceiptApprovals(req, res, next) {
+  try {
+    const pool = await getPool();
+    const result = await queryAutoReceiptApprovals(pool, req.query || {});
+    res.json(result);
   } catch (e) {
     if (e.statusCode) return res.status(e.statusCode).json({ message: e.message });
     next(e);

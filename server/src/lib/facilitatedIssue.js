@@ -1,4 +1,5 @@
 import { getPool, sql } from './db.js';
+import { scheduleOfflineReceiptCheck } from './offlineReceiptCheck.js';
 
 function httpError(status, message) {
   const error = new Error(message);
@@ -902,6 +903,11 @@ export async function submitFacilitatedRequest(req, res, next) {
         VALUES
           (@RequestID, N'SubmittedForReview', @ActionByUserId, N'User', N'PaidAwaitingCompletion', N'InProgress', @StepOrder, @Notes)
       `);
+
+    const referredToFinance = target.RoleName === 'کارشناس مالی' || target.RoleName === 'Financial Expert';
+    if (!paymentIsOnline && referredToFinance) {
+      scheduleOfflineReceiptCheck(requestId);
+    }
 
     return res.json({
       success: true,

@@ -29,6 +29,7 @@ const RedirectToBank = lazy(() => import('./pages/RedirectToBank.jsx'))
 const PaymentCallback = lazy(() => import('./pages/PaymentCallback.jsx'))
 const AdminActivityLicenseReports = lazy(() => import('./pages/AdminActivityLicenseReports.jsx'))
 const AdminComprehensiveReport = lazy(() => import('./pages/AdminComprehensiveReport.jsx'))
+const AdminAutoReceiptApprovals = lazy(() => import('./pages/AdminAutoReceiptApprovals.jsx'))
 const AdminActivityLicenseDetail = lazy(() => import('./pages/AdminActivityLicenseDetail.jsx'))
 const UserInbox = lazy(() => import('./pages/UserInbox.jsx'))
 const WorkflowRequestDetail = lazy(() => import('./pages/WorkflowRequestDetail.jsx'))
@@ -57,7 +58,17 @@ const ChangeEmploymentLicense = lazy(() => import('./pages/ChangeEmploymentLicen
 const ChangeExploitationLicense = lazy(() => import('./pages/ChangeExploitationLicense.jsx'))
 const ChangeActivityLegalLicense = lazy(() => import('./pages/ChangeActivityLegalLicense.jsx'))
 const TariffTest = lazy(() => import('./pages/TariffTest.jsx'))
+const OcrTest = lazy(() => import('./pages/OcrTest.jsx'))
 const Kiosk = lazy(() => import('./pages/Kiosk.jsx'))
+
+const OCR_TEST_USER = '1718936621'
+
+function canOpenOcrTest(user) {
+  if (!user) return false
+  const nationalCode = String(user.NationalCode || user.nationalCode || '').trim()
+  const id = String(user.Id || user.id || '').trim()
+  return nationalCode === OCR_TEST_USER || id === OCR_TEST_USER
+}
 
 function PageLoader() {
   return (
@@ -264,6 +275,7 @@ function AppShell({ token, user, companyName, theme, toggleTheme, onLoggedIn, on
               {token && <ProtectedLink to="/workflow/inbox" pageKey="workflow_inbox">کارتابل من</ProtectedLink>}
               {!token && <Link to="/login">ورود</Link>}
               {!token && <Link to="/register">ثبت‌نام</Link>}
+              {canOpenOcrTest(user) && <Link to="/ocr-test">تست تشخیص متن</Link>}
               {token && <ProtectedLink to="/change-password" pageKey="change_password">تغییر رمز</ProtectedLink>}
             </nav>
             {token && user && (
@@ -349,6 +361,7 @@ function AppShell({ token, user, companyName, theme, toggleTheme, onLoggedIn, on
             <Route path="/admin/tariffs" element={<ProtectedRoute pageKey="admin_tariffs" element={<AdminTariffs />} />} />
             <Route path="/admin/reports/activity-licenses" element={<ProtectedRoute pageKey="admin_reports_activity_licenses" element={<AdminActivityLicenseReports />} />} />
             <Route path="/admin/reports/comprehensive" element={<ProtectedRoute pageKey="admin_reports_comprehensive" element={<AdminComprehensiveReport />} />} />
+            <Route path="/admin/reports/auto-receipt-approvals" element={<ProtectedRoute pageKey="admin_reports_auto_receipt" element={<AdminAutoReceiptApprovals />} />} />
             <Route path="/admin/reports/activity-licenses/:vehicleId" element={<ProtectedRoute pageKey="admin_reports_activity_licenses" element={<AdminActivityLicenseDetail />} />} />
             <Route path="/workflow/inbox" element={<ProtectedRoute pageKey="workflow_inbox" element={<UserInbox user={user} />} />} />
             <Route path="/workflow/request/:requestId" element={<ProtectedRoute pageKey="workflow_inbox" element={<WorkflowRequestDetail />} />} />
@@ -357,14 +370,20 @@ function AppShell({ token, user, companyName, theme, toggleTheme, onLoggedIn, on
             <Route path="/admin/print-statistics" element={<ProtectedRoute pageKey="admin_print_statistics" element={<AdminPrintStatistics />} />} />
             <Route path="/admin/license-history" element={<ProtectedRoute pageKey="admin_license_history" element={<AdminLicenseHistory />} />} />
             <Route path="/admin/manage-companies" element={<ProtectedRoute pageKey="admin_manage_companies" element={<ManageCompanies />} />} />
-            <Route path="/print-employment-license/:requestId" element={<ProtectedRoute pageKey="print_license" element={<PrintEmploymentLicense />} />} />
-            <Route path="/print-exploitation-license/:requestId" element={<ProtectedRoute pageKey="print_license" element={<PrintExploitationLicense />} />} />
-            <Route path="/print-license/:requestId" element={<ProtectedRoute pageKey="print_license" element={<PrintLicense />} />} />
-            <Route path="/print-legal-entity-license/:requestId" element={<ProtectedRoute pageKey="print_license" element={<PrintLegalEntityLicense />} />} />
+            <Route path="/print-employment-license/:requestId" element={<ProtectedRoute pageKey="print_license" allowRoles={['superadmin']} element={<PrintEmploymentLicense />} />} />
+            <Route path="/print-exploitation-license/:requestId" element={<ProtectedRoute pageKey="print_license" allowRoles={['superadmin']} element={<PrintExploitationLicense />} />} />
+            <Route path="/print-license/:requestId" element={<ProtectedRoute pageKey="print_license" allowRoles={['superadmin']} element={<PrintLicense />} />} />
+            <Route path="/print-legal-entity-license/:requestId" element={<ProtectedRoute pageKey="print_license" allowRoles={['superadmin']} element={<PrintLegalEntityLicense />} />} />
             <Route path="/verify-license/:trackingNo" element={<VerifyLicense />} />
             <Route path="/admin/site-settings" element={<ProtectedRoute pageKey="admin_site_settings" element={<AdminSiteSettings />} />} />
             {/* Tariff Test Page (Development) */}
             <Route path="/tariff-test" element={<TariffTest />} />
+            <Route path="/ocr-test" element={
+              !token ? <Navigate to="/" replace />
+                : !user ? <PageLoader />
+                : canOpenOcrTest(user) ? <OcrTest />
+                : <Navigate to="/" replace />
+            } />
             <Route path="/Kiosk" element={<Kiosk />} />
             <Route path="/kiosk" element={<Kiosk />} />
             <Route path="*" element={<div>صفحه مورد نظر یافت نشد</div>} />

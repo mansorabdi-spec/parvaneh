@@ -934,13 +934,14 @@ export default function AdminAllRequests() {
                         )
                       })()}
                       
-                      {/* Print License button - check permission or Admin */}
+                      {/* Print License button - Admin, superadmin, or print permission */}
                       {(() => {
                         const isApproved = req.Status === 'Approved';
                         const isCancelledCase = req.Status === 'Cancelled' || req.Status === 'Revoked' || String(req.OperationTypeName || '').includes('ابطال');
                         const isAdmin = currentUser?.Role === 'Admin';
+                        const isSuperAdmin = currentUser?.Role === 'superadmin';
                         const hasPrintPermission = checkPermission('print_license');
-                        const shouldShow = isApproved && !isCancelledCase && (isAdmin || hasPrintPermission);
+                        const shouldShow = isApproved && !isCancelledCase && (isAdmin || isSuperAdmin || hasPrintPermission);
                         
                         // Debug log for first request only
                         if (requests.indexOf(req) === 0) {
@@ -950,6 +951,7 @@ export default function AdminAllRequests() {
                             isApproved,
                             currentUserRole: currentUser?.Role,
                             isAdmin,
+                            isSuperAdmin,
                             hasPrintPermission,
                             shouldShow
                           });

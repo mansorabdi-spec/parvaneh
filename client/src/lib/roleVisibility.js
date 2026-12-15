@@ -16,6 +16,14 @@ export function isAdminRoleName(name) {
   return String(name || '').trim().toLowerCase() === 'admin'
 }
 
+export function canEditCompanies() {
+  const payload = readTokenPayload()
+  if (!payload) return false
+  const names = [payload.role, ...(Array.isArray(payload.roles) ? payload.roles : [])]
+    .map((n) => String(n || '').trim().toLowerCase())
+  return names.includes('admin') || names.includes('superadmin')
+}
+
 /** True when the signed-in user is superadmin and does not also have the Admin role. */
 export function viewerIsSuperAdminOnly() {
   const payload = readTokenPayload()

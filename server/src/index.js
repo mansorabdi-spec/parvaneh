@@ -8,8 +8,10 @@ import { getPool, DB_ERROR_MESSAGE, closePool, getPoolStats, cleanupStaleConnect
 import apiRouter from './routes/index.js';
 import { ensureRenewalWindowLookup } from './controllers/lookups.controller.js';
 import { ensureComprehensiveReportPage } from './lib/comprehensiveReport.js';
+import { ensureAutoReceiptApprovalReportPage } from './lib/autoReceiptApprovalReport.js';
 import { ensureApplicantLicensePages } from './lib/ensureApplicantLicensePages.js';
 import { ensureSiteSettingsPage } from './lib/ensureSiteSettingsPage.js';
+import { ensureSuperadminPrintLicense } from './lib/ensureSuperadminPrintLicense.js';
 import { ensureOnlinePaymentChannel } from './lib/ensureOnlinePaymentChannel.js';
 import { ensureOfflinePayType } from './lib/ensureOfflinePayType.js';
 import { ensureFacilitatedSchema } from './lib/facilitatedIssue.js';
@@ -116,6 +118,12 @@ const server = app.listen(port, async () => {
     }
     try {
       const pool = await getPool();
+      await ensureAutoReceiptApprovalReportPage(pool);
+    } catch (autoReceiptPageError) {
+      console.error('✗ Failed to ensure auto receipt approval report page:', autoReceiptPageError.message);
+    }
+    try {
+      const pool = await getPool();
       await ensureApplicantLicensePages(pool);
     } catch (licensePageError) {
       console.error('✗ Failed to ensure applicant renew/change pages:', licensePageError.message);
@@ -125,6 +133,12 @@ const server = app.listen(port, async () => {
       await ensureSiteSettingsPage(pool);
     } catch (siteSettingsPageError) {
       console.error('✗ Failed to ensure site settings page:', siteSettingsPageError.message);
+    }
+    try {
+      const pool = await getPool();
+      await ensureSuperadminPrintLicense(pool);
+    } catch (printLicenseError) {
+      console.error('✗ Failed to ensure superadmin print license page:', printLicenseError.message);
     }
     try {
       const pool = await getPool();

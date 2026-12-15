@@ -12,7 +12,6 @@ import { safeLocalStorage } from '../lib/safeStorage.js';
 import DatePicker from 'react-multi-date-picker';
 import persian from 'react-date-object/calendars/persian';
 import persian_fa from 'react-date-object/locales/persian_fa';
-import DateObject from 'react-date-object';
 import { QRCodeSVG } from 'qrcode.react';
 import PaymentPcPos from '../components/PaymentPcPos.jsx';
 
@@ -488,6 +487,13 @@ export default function FinancialPayment() {
     const s = normalizeDigits(str).replace(/[\s,]+/g, '').replace(/٫/g, '.')
     const n = Number(s)
     return isNaN(n) ? null : n
+  }
+  function toStoredShamsiPayDate(value) {
+    const english = normalizeDigits(value).trim()
+    const match = english.match(/^(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})$/)
+    if (!match) return ''
+    const ascii = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`
+    return ascii.replace(/\d/g, (digit) => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)])
   }
 
   // Calculate error message when items cannot be calculated
@@ -1243,19 +1249,9 @@ export default function FinancialPayment() {
     try {
       setOfflineLoading(true);
       
-      // Convert Persian (Jalali) date string to Gregorian ISO format for backend (Joi.date)
-      const payDateIso = offlineForm.payDateIso || (() => {
-        try {
-          const normalized = normalizeDigits(offlineForm.payDate);
-          if (!normalized) return '';
-          const d = new DateObject({ date: normalized, format: 'YYYY/MM/DD', calendar: persian });
-          return d.convert('gregorian').format('YYYY-MM-DD');
-        } catch (_) {
-          return '';
-        }
-      })();
+      const payDateStored = toStoredShamsiPayDate(offlineForm.payDate);
 
-      if (!payDateIso) {
+      if (!payDateStored) {
         setOfflineErrors((prev) => ({ ...prev, payDate: 'تاریخ پرداخت نامعتبر است' }));
         toast.error('تاریخ پرداخت نامعتبر است');
         return;
@@ -1266,7 +1262,7 @@ export default function FinancialPayment() {
         trackingNo,
         amount: Math.trunc(Number(parseNumberLike(offlineForm.amount) ?? 0)),
         calculatedAmount: total || null, // مبلغ محاسبه شده در صفحه پرداخت
-        payDate: payDateIso, // Converted to Gregorian ISO format
+        payDate: payDateStored,
         receiptNo: (offlineForm.receiptNo || '').trim(),
         description: offlineForm.description || null,
         payType: offlineForm.payType,

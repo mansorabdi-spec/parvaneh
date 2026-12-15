@@ -1,4 +1,5 @@
 import { getPool, sql } from '../lib/db.js';
+import { findExistingCompany } from '../lib/companyLookup.js';
 
 /**
  * Get company by owner's NationalCode
@@ -45,6 +46,9 @@ export async function getCompanyByOwnerNationalCode(req, res, next) {
         FROM CompanyInfo ci
         LEFT JOIN LookupValue lv ON ci.TonnageRateId = lv.Id
         WHERE ci.NationalCode = @NationalCode
+        ORDER BY
+          CASE WHEN NULLIF(LTRIM(RTRIM(ci.ManagerNationalCode)), N'') IS NOT NULL THEN 0 ELSE 1 END,
+          ISNULL(ci.UpdatedAt, ci.CreatedAt) DESC
       `);
 
     console.log('📊 Query result count:', companyResult.recordset?.length || 0);
@@ -303,32 +307,41 @@ export async function upsertCompany(req, res, next) {
     }
 
     const pool = await getPool();
+    const inputNationalId = nationalId.trim();
+    const inputRegistrationNo = registrationNo.trim();
+    const inputNationalCode = nationalCode.trim();
 
-    // Check if user already has a company registered with their NationalCode
-    const userCompanyCheck = await pool.request()
-      .input('NationalCode', sql.NVarChar(50), nationalCode.trim())
-      .query('SELECT NationalId FROM CompanyInfo WHERE NationalCode = @NationalCode');
+    const existingCompany = await findExistingCompany(pool, sql, {
+      nationalId: inputNationalId,
+      registrationNo: inputRegistrationNo
+    });
+    const canonicalNationalId = existingCompany?.NationalId || inputNationalId;
 
-    // If user has a company but is trying to register a different one, reject
-    if (userCompanyCheck.recordset && userCompanyCheck.recordset.length > 0) {
-      const existingNationalId = userCompanyCheck.recordset[0].NationalId;
-      if (existingNationalId !== nationalId.trim()) {
-        return res.status(400).json({ 
-          message: 'شما قبلاً یک شرکت ثبت کرده‌اید. هر کاربر فقط مجاز به ثبت یک شرکت است.',
-          existingNationalId: existingNationalId
-        });
+    const staffRoles = [req.user?.role, ...(Array.isArray(req.user?.roles) ? req.user.roles : [])]
+      .map((role) => String(role || '').trim().toLowerCase());
+    const isStaffAdmin = staffRoles.includes('admin') || staffRoles.includes('superadmin');
+
+    // Regular users may only keep one company; admin/superadmin can edit any company
+    if (!isStaffAdmin) {
+      const userCompanyCheck = await pool.request()
+        .input('NationalCode', sql.NVarChar(50), inputNationalCode)
+        .query('SELECT NationalId FROM CompanyInfo WHERE NationalCode = @NationalCode');
+
+      if (userCompanyCheck.recordset && userCompanyCheck.recordset.length > 0) {
+        const ownerCompanyIds = userCompanyCheck.recordset.map((row) => row.NationalId);
+        if (!ownerCompanyIds.includes(canonicalNationalId)) {
+          return res.status(400).json({
+            message: 'شما قبلاً یک شرکت ثبت کرده‌اید. هر کاربر فقط مجاز به ثبت یک شرکت است.',
+            existingNationalId: ownerCompanyIds[0]
+          });
+        }
       }
     }
 
-    // Check if company exists by NationalId
-    const existingCompany = await pool.request()
-      .input('NationalId', sql.NVarChar(100), nationalId.trim())
-      .query('SELECT NationalId FROM CompanyInfo WHERE NationalId = @NationalId');
-
-    if (existingCompany.recordset && existingCompany.recordset.length > 0) {
-      // Update existing company
+    if (existingCompany) {
+      // Update existing company (matched by NationalId or RegistrationNo)
       await pool.request()
-        .input('NationalId', sql.NVarChar(100), nationalId.trim())
+        .input('NationalId', sql.NVarChar(100), canonicalNationalId)
         .input('NationalCode', sql.NVarChar(50), nationalCode.trim())
         .input('RegistrationNo', sql.NVarChar(100), registrationNo.trim())
         .input('CompanyTypeId', sql.Int, companyTypeId || null)
@@ -361,7 +374,7 @@ export async function upsertCompany(req, res, next) {
             BusinessLicenseValidFrom = @BusinessLicenseValidFrom,
             BusinessLicenseValidTo = @BusinessLicenseValidTo,
             ParentCompanyId = @ParentCompanyId,
-            ManagerNationalCode = ISNULL(@ManagerNationalCode, ManagerNationalCode),
+            ManagerNationalCode = ISNULL(NULLIF(LTRIM(RTRIM(@ManagerNationalCode)), N''), ManagerNationalCode),
             UpdatedAt = SYSUTCDATETIME()
           WHERE NationalId = @NationalId
         `);
@@ -372,9 +385,9 @@ export async function upsertCompany(req, res, next) {
       }
 
       await pool.request()
-        .input('NationalId', sql.NVarChar(100), nationalId.trim())
-        .input('NationalCode', sql.NVarChar(50), nationalCode.trim())
-        .input('RegistrationNo', sql.NVarChar(100), registrationNo.trim())
+        .input('NationalId', sql.NVarChar(100), canonicalNationalId)
+        .input('NationalCode', sql.NVarChar(50), inputNationalCode)
+        .input('RegistrationNo', sql.NVarChar(100), inputRegistrationNo)
         .input('CompanyTypeId', sql.Int, companyTypeId || null)
         .input('CompanyName', sql.NVarChar(500), companyName.trim())
         .input('WorkshopName', sql.NVarChar(500), workshopName || null)
@@ -407,12 +420,12 @@ export async function upsertCompany(req, res, next) {
     // Update addresses - delete existing and insert new
     if (addresses && Array.isArray(addresses)) {
       await pool.request()
-        .input('NationalId', sql.NVarChar(100), nationalId.trim())
+        .input('NationalId', sql.NVarChar(100), canonicalNationalId)
         .query('DELETE FROM CompanyAddresses WHERE NationalId = @NationalId');
 
       for (const address of addresses) {
         await pool.request()
-          .input('NationalId', sql.NVarChar(100), nationalId.trim())
+          .input('NationalId', sql.NVarChar(100), canonicalNationalId)
           .input('ProvinceId', sql.Int, address.provinceId || address.ProvinceId || null)
           .input('CityId', sql.Int, address.cityId || address.CityId || null)
           .input('MainStreet', sql.NVarChar(200), address.mainStreet || address.MainStreet || null)
@@ -438,12 +451,12 @@ export async function upsertCompany(req, res, next) {
     // Update contacts - delete existing and insert new
     if (contacts && Array.isArray(contacts)) {
       await pool.request()
-        .input('NationalId', sql.NVarChar(100), nationalId.trim())
+        .input('NationalId', sql.NVarChar(100), canonicalNationalId)
         .query('DELETE FROM CompanyContacts WHERE NationalId = @NationalId');
 
       for (const contact of contacts) {
         await pool.request()
-          .input('NationalId', sql.NVarChar(100), nationalId.trim())
+          .input('NationalId', sql.NVarChar(100), canonicalNationalId)
           .input('Type', sql.NVarChar(20), contact.type || contact.Type || null)
           .input('Value', sql.NVarChar(255), contact.value || contact.Value || null)
           .input('IsActive', sql.Bit, contact.isActive || contact.IsActive ? 1 : 0)
@@ -456,7 +469,7 @@ export async function upsertCompany(req, res, next) {
 
     return res.json({
       success: true,
-      nationalId: nationalId.trim(),
+      nationalId: canonicalNationalId,
       message: 'اطلاعات شرکت با موفقیت ذخیره شد'
     });
 
@@ -544,6 +557,12 @@ export async function getCompanyNameByManagerNationalCode(req, res, next) {
  */
 export async function deleteCompany(req, res, next) {
   try {
+    const staffRoles = [req.user?.role, ...(Array.isArray(req.user?.roles) ? req.user.roles : [])]
+      .map((role) => String(role || '').trim().toLowerCase());
+    if (!staffRoles.includes('admin') && !staffRoles.includes('superadmin')) {
+      return res.status(403).json({ message: 'دسترسی برای حذف شرکت ندارید' });
+    }
+
     const nationalId = String(req.params.nationalId || '').trim();
     
     if (!nationalId) {
@@ -551,8 +570,20 @@ export async function deleteCompany(req, res, next) {
     }
 
     const pool = await getPool();
+
+    const usedByRequests = await pool.request()
+      .input('NationalId', sql.NVarChar(100), nationalId)
+      .query('SELECT COUNT(*) AS RequestCount FROM VehicleRequests WHERE CompanyNationalId = @NationalId');
+    if ((usedByRequests.recordset[0]?.RequestCount || 0) > 0) {
+      return res.status(409).json({ message: 'این شرکت در پرونده‌ها استفاده شده و قابل حذف نیست' });
+    }
+
+    if ((await pool.request().query(`SELECT OBJECT_ID(N'dbo.CompanyDocuments', N'U') AS TableId`)).recordset[0]?.TableId) {
+      await pool.request()
+        .input('NationalId', sql.NVarChar(100), nationalId)
+        .query('DELETE FROM CompanyDocuments WHERE NationalId = @NationalId');
+    }
     
-    // Delete company (CASCADE will delete addresses and contacts)
     const result = await pool.request()
       .input('NationalId', sql.NVarChar(100), nationalId)
       .query('DELETE FROM CompanyInfo WHERE NationalId = @NationalId');
@@ -567,6 +598,9 @@ export async function deleteCompany(req, res, next) {
     });
 
   } catch (error) {
+    if (error?.number === 547) {
+      return res.status(409).json({ message: 'این شرکت در اطلاعات وابسته استفاده شده و قابل حذف نیست' });
+    }
     console.error('Error deleting company:', error);
     next(error);
   }
@@ -600,7 +634,21 @@ export async function getAllCompaniesWithManagers(req, res, next) {
           p.Gender AS ManagerGender,
           p.MaritalStatus AS ManagerMaritalStatus
         FROM CompanyInfo ci
-        LEFT JOIN Persons p ON ci.ManagerNationalCode = p.NationalCode
+        OUTER APPLY (
+          SELECT TOP 1
+            p.FirstName,
+            p.LastName,
+            p.FatherName,
+            p.IdSerial,
+            p.BirthProvinceId,
+            p.BirthCityId,
+            p.BirthDateJalali,
+            p.Gender,
+            p.MaritalStatus
+          FROM Persons p
+          WHERE LTRIM(RTRIM(p.NationalCode)) = LTRIM(RTRIM(ci.ManagerNationalCode))
+          ORDER BY ISNULL(p.ModifiedAt, p.CreatedAt) DESC
+        ) p
         ORDER BY ci.CompanyName
       `);
 

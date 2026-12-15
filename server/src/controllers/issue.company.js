@@ -1,4 +1,5 @@
 import { getPool, sql } from '../lib/db.js';
+import { findExistingCompany } from '../lib/companyLookup.js';
 
 // ---------------- Get Company Information by Owner's National Code -----------------
 // This finds a company where the owner's national code matches (NationalCode field in CompanyInfo)
@@ -15,7 +16,14 @@ export async function getCompanyByOwnerNationalCode(req, res, next) {
     // Get company info by owner's national code (NationalCode field)
     const companyResult = await pool.request()
       .input('NationalCode', sql.NVarChar(50), nationalCode)
-      .query('SELECT * FROM CompanyInfo WHERE NationalCode = @NationalCode');
+      .query(`
+        SELECT TOP 1 *
+        FROM CompanyInfo
+        WHERE NationalCode = @NationalCode
+        ORDER BY
+          CASE WHEN NULLIF(LTRIM(RTRIM(ManagerNationalCode)), N'') IS NOT NULL THEN 0 ELSE 1 END,
+          ISNULL(UpdatedAt, CreatedAt) DESC
+      `);
     
     if (!companyResult.recordset || companyResult.recordset.length === 0) {
       return res.status(404).json({ message: 'Company not found for this owner' });
@@ -129,24 +137,17 @@ export async function upsertCompany(req, res, next) {
     }
     
     const pool = await getPool();
-    
-    // Check if company already exists by NationalId (Primary Key)
-    let companyExists = false;
-    if (companyInfo.nationalId) {
-      const existingCompany = await pool.request()
-        .input('NationalId', sql.NVarChar(100), companyInfo.nationalId)
-        .query('SELECT NationalId FROM CompanyInfo WHERE NationalId = @NationalId');
-      
-      if (existingCompany.recordset && existingCompany.recordset.length > 0) {
-        companyExists = true;
-      }
-    }
+    const existingCompany = await findExistingCompany(pool, sql, {
+      nationalId: companyInfo.nationalId,
+      registrationNo: companyInfo.registrationNo
+    });
+    const canonicalNationalId = existingCompany?.NationalId || String(companyInfo.nationalId).trim();
     
     // Insert or update company
-    if (companyExists) {
-      // Update existing company
+    if (existingCompany) {
+      // Update existing company (matched by NationalId or RegistrationNo)
       await pool.request()
-        .input('NationalId', sql.NVarChar(100), companyInfo.nationalId)
+        .input('NationalId', sql.NVarChar(100), canonicalNationalId)
         .input('CompanyName', sql.NVarChar(500), companyInfo.companyName)
         .input('NationalCode', sql.NVarChar(50), companyInfo.nationalCode)
         .input('RegistrationNo', sql.NVarChar(100), companyInfo.registrationNo)
@@ -180,17 +181,17 @@ export async function upsertCompany(req, res, next) {
             BusinessLicenseNo = @BusinessLicenseNo,
             BusinessLicenseValidFrom = @BusinessLicenseValidFrom,
             BusinessLicenseValidTo = @BusinessLicenseValidTo,
-            ManagerNationalCode = @ManagerNationalCode,
+            ManagerNationalCode = ISNULL(NULLIF(LTRIM(RTRIM(@ManagerNationalCode)), N''), ManagerNationalCode),
             UpdatedAt = @UpdatedAt,
             UpdatedBy = @UpdatedBy
           WHERE NationalId = @NationalId
         `);
       
-      console.log(`✅ Updated company ${companyInfo.nationalId}`);
+      console.log(`✅ Updated company ${canonicalNationalId}`);
     } else {
       // Insert new company
       await pool.request()
-        .input('NationalId', sql.NVarChar(100), companyInfo.nationalId)
+        .input('NationalId', sql.NVarChar(100), canonicalNationalId)
         .input('CompanyName', sql.NVarChar(500), companyInfo.companyName)
         .input('NationalCode', sql.NVarChar(50), companyInfo.nationalCode)
         .input('RegistrationNo', sql.NVarChar(100), companyInfo.registrationNo)
@@ -225,20 +226,20 @@ export async function upsertCompany(req, res, next) {
           )
         `);
       
-      console.log(`✅ Created new company ${companyInfo.nationalId}`);
+      console.log(`✅ Created new company ${canonicalNationalId}`);
     }
     
     // Handle company addresses
     if (companyInfo.addresses && companyInfo.addresses.length > 0) {
       // Delete existing addresses
       await pool.request()
-        .input('NationalId', sql.NVarChar(100), companyInfo.nationalId)
+        .input('NationalId', sql.NVarChar(100), canonicalNationalId)
         .query('DELETE FROM CompanyAddresses WHERE NationalId = @NationalId');
       
       // Insert new addresses
       for (const addr of companyInfo.addresses) {
         await pool.request()
-          .input('NationalId', sql.NVarChar(100), companyInfo.nationalId)
+          .input('NationalId', sql.NVarChar(100), canonicalNationalId)
           .input('ProvinceId', sql.Int, addr.provinceId || null)
           .input('CityId', sql.Int, addr.cityId || null)
           .input('MainStreet', sql.NVarChar(200), addr.mainStreet || null)
@@ -267,13 +268,13 @@ export async function upsertCompany(req, res, next) {
     if (companyInfo.contacts && companyInfo.contacts.length > 0) {
       // Delete existing contacts
       await pool.request()
-        .input('NationalId', sql.NVarChar(100), companyInfo.nationalId)
+        .input('NationalId', sql.NVarChar(100), canonicalNationalId)
         .query('DELETE FROM CompanyContacts WHERE NationalId = @NationalId');
       
       // Insert new contacts
       for (const contact of companyInfo.contacts) {
         await pool.request()
-          .input('NationalId', sql.NVarChar(100), companyInfo.nationalId)
+          .input('NationalId', sql.NVarChar(100), canonicalNationalId)
           .input('Type', sql.NVarChar(20), contact.type || null)
           .input('Value', sql.NVarChar(255), contact.value || null)
           .input('IsActive', sql.Bit, contact.isActive ? 1 : 0)
@@ -290,13 +291,13 @@ export async function upsertCompany(req, res, next) {
     if (companyRepresentative && companyRepresentative.nationalCode) {
       // Check if representative already exists
       const existingRep = await pool.request()
-        .input('NationalId', sql.NVarChar(100), companyInfo.nationalId)
+        .input('NationalId', sql.NVarChar(100), canonicalNationalId)
         .query('SELECT Id FROM CompanyRepresentatives WHERE NationalId = @NationalId');
       
       if (existingRep.recordset && existingRep.recordset.length > 0) {
         // Update existing representative
         await pool.request()
-          .input('NationalId', sql.NVarChar(100), companyInfo.nationalId)
+          .input('NationalId', sql.NVarChar(100), canonicalNationalId)
           .input('RepresentativeNationalCode', sql.NVarChar(20), companyRepresentative.nationalCode)
           .input('BirthDate', sql.NVarChar(50), companyRepresentative.birthDate || null)
           .input('PowerOfAttorneyNo', sql.NVarChar(100), companyRepresentative.powerOfAttorneyNo || null)
@@ -314,7 +315,7 @@ export async function upsertCompany(req, res, next) {
       } else {
         // Insert new representative
         await pool.request()
-          .input('NationalId', sql.NVarChar(100), companyInfo.nationalId)
+          .input('NationalId', sql.NVarChar(100), canonicalNationalId)
           .input('RepresentativeNationalCode', sql.NVarChar(20), companyRepresentative.nationalCode)
           .input('BirthDate', sql.NVarChar(50), companyRepresentative.birthDate || null)
           .input('PowerOfAttorneyNo', sql.NVarChar(100), companyRepresentative.powerOfAttorneyNo || null)
@@ -425,20 +426,20 @@ export async function upsertCompany(req, res, next) {
       
       // Update ManagerNationalCode in CompanyInfo
       await pool.request()
-        .input('NationalId', sql.NVarChar(100), companyInfo.nationalId)
+        .input('NationalId', sql.NVarChar(100), canonicalNationalId)
         .input('ManagerNationalCode', sql.NVarChar(20), managerInfo.nationalCode)
         .query(`
           UPDATE CompanyInfo SET
             ManagerNationalCode = @ManagerNationalCode
           WHERE NationalId = @NationalId
         `);
-      console.log(`✅ Updated ManagerNationalCode in CompanyInfo for ${companyInfo.nationalId}`);
+      console.log(`✅ Updated ManagerNationalCode in CompanyInfo for ${canonicalNationalId}`);
     }
     
     return res.status(200).json({
-      inserted: !companyExists,
-      changed: companyExists,
-      nationalId: companyInfo.nationalId
+      inserted: !existingCompany,
+      changed: !!existingCompany,
+      nationalId: canonicalNationalId
     });
     
   } catch (e) {

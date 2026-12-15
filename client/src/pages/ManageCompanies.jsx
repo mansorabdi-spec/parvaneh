@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { api } from '../lib/api.js'
-import { initAuthFromStorage } from '../lib/api.js'
+import { api, initAuthFromStorage } from '../lib/api.js'
+import { canEditCompanies } from '../lib/roleVisibility.js'
 
 export default function ManageCompanies() {
   const [companies, setCompanies] = useState([])
@@ -11,6 +11,8 @@ export default function ManageCompanies() {
   const [showAddCompany, setShowAddCompany] = useState(false)
   const [showAddManager, setShowAddManager] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [deletingId, setDeletingId] = useState('')
+  const canEdit = canEditCompanies()
   
   // Filters state
   const [filters, setFilters] = useState({
@@ -170,6 +172,24 @@ export default function ManageCompanies() {
     }
   }
 
+  const handleDeleteCompany = async (company) => {
+    const name = company.CompanyName || company.NationalId
+    if (!window.confirm(`شرکت «${name}» حذف شود؟ این عمل قابل بازگشت نیست.`)) return
+    setDeletingId(company.NationalId)
+    setError('')
+    try {
+      await api.delete(`/api/company/${encodeURIComponent(company.NationalId)}`)
+      const remaining = filteredCompanies.filter((item) => item.NationalId !== company.NationalId).length
+      const nextTotalPages = Math.max(1, Math.ceil(remaining / recordsPerPage))
+      if (currentPage > nextTotalPages) setCurrentPage(nextTotalPages)
+      await loadCompanies()
+    } catch (e) {
+      setError(e?.response?.data?.message || 'خطا در حذف شرکت')
+    } finally {
+      setDeletingId('')
+    }
+  }
+
   const handleSaveManager = async (managerData) => {
     setSaving(true)
     try {
@@ -202,6 +222,41 @@ export default function ManageCompanies() {
     setCurrentPage(1) // Reset to first page when filtering
   }
 
+  const openEditCompany = (company) => {
+    setError('')
+    setEditingCompany({
+      nationalId: company.NationalId || '',
+      companyName: company.CompanyName || '',
+      nationalCode: company.NationalCode || '',
+      registrationNo: company.RegistrationNo || '',
+      economicCode: company.EconomicCode || '',
+      managerNationalCode: company.ManagerNationalCode || ''
+    })
+  }
+
+  const companyForm = editingCompany || (showAddCompany ? newCompany : null)
+  const isEditingCompany = !!editingCompany
+
+  const updateCompanyForm = (field, value) => {
+    if (editingCompany) {
+      setEditingCompany((prev) => ({ ...prev, [field]: value }))
+    } else {
+      setNewCompany((prev) => ({ ...prev, [field]: value }))
+    }
+  }
+
+  const closeCompanyForm = () => {
+    setShowAddCompany(false)
+    setEditingCompany(null)
+    setNewCompany({
+      nationalId: '',
+      companyName: '',
+      nationalCode: '',
+      registrationNo: '',
+      economicCode: ''
+    })
+  }
+
   if (loading) {
     return (
       <div className="flex justify-center items-center h-64">
@@ -210,17 +265,16 @@ export default function ManageCompanies() {
     )
   }
 
-  if (error) {
-    return (
-      <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded">
-        {error}
-      </div>
-    )
-  }
-
   return (
     <div className="max-w-7xl mx-auto p-4">
       <h1 className="text-2xl font-bold mb-6">مدیریت اطلاعات شرکت‌ها</h1>
+
+      {error && (
+        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded mb-4">
+          {error}
+          <button type="button" className="mr-3 underline" onClick={() => setError('')}>بستن</button>
+        </div>
+      )}
       
       {/* Filters */}
       <div className="bg-white shadow rounded-lg p-4 mb-6">
@@ -269,14 +323,19 @@ export default function ManageCompanies() {
         <div className="text-sm text-gray-600">
           نمایش {paginatedCompanies.length} از {filteredCompanies.length} شرکت
         </div>
-        <div className="space-x-2 space-x-reverse">
-          <button
-            onClick={() => setShowAddCompany(true)}
-            className="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition-colors"
-          >
-            افزودن شرکت جدید
-          </button>
-        </div>
+        {canEdit && (
+          <div className="space-x-2 space-x-reverse">
+            <button
+              onClick={() => {
+                setError('')
+                setShowAddCompany(true)
+              }}
+              className="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition-colors"
+            >
+              افزودن شرکت جدید
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Companies Table */}
@@ -339,7 +398,26 @@ export default function ManageCompanies() {
                     {company.ManagerNationalCode || '-'}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                    <div className="flex space-x-2 space-x-reverse">
+                    <div className="flex flex-wrap gap-3 space-x-reverse">
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => openEditCompany(company)}
+                          className="text-blue-600 hover:text-blue-900"
+                        >
+                          ویرایش شرکت
+                        </button>
+                      )}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCompany(company)}
+                          disabled={deletingId === company.NationalId}
+                          className="text-red-600 hover:text-red-900 disabled:opacity-50"
+                        >
+                          {deletingId === company.NationalId ? 'در حال حذف...' : 'حذف'}
+                        </button>
+                      )}
                       <button
                         onClick={() => setEditingManager({
                           ...company,
@@ -429,11 +507,13 @@ export default function ManageCompanies() {
         )}
       </div>
 
-      {/* Add Company Modal */}
-      {showAddCompany && (
+      {/* Add / Edit Company Modal */}
+      {companyForm && (
         <div className="fixed inset-0 bg-gray-600 bg-opacity-50 overflow-y-auto h-full w-full z-50">
           <div className="relative top-20 mx-auto p-5 border w-96 shadow-lg rounded-md bg-white">
-            <h3 className="text-lg font-bold text-gray-900 mb-4">افزودن شرکت جدید</h3>
+            <h3 className="text-lg font-bold text-gray-900 mb-4">
+              {isEditingCompany ? 'ویرایش اطلاعات شرکت' : 'افزودن شرکت جدید'}
+            </h3>
             <div className="space-y-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -441,9 +521,10 @@ export default function ManageCompanies() {
                 </label>
                 <input
                   type="text"
-                  value={newCompany.nationalId}
-                  onChange={(e) => setNewCompany(prev => ({ ...prev, nationalId: e.target.value }))}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  value={companyForm.nationalId}
+                  onChange={(e) => updateCompanyForm('nationalId', e.target.value)}
+                  disabled={isEditingCompany}
+                  className={`w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 ${isEditingCompany ? 'bg-gray-100' : ''}`}
                   required
                 />
               </div>
@@ -453,8 +534,8 @@ export default function ManageCompanies() {
                 </label>
                 <input
                   type="text"
-                  value={newCompany.companyName}
-                  onChange={(e) => setNewCompany(prev => ({ ...prev, companyName: e.target.value }))}
+                  value={companyForm.companyName}
+                  onChange={(e) => updateCompanyForm('companyName', e.target.value)}
                   className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
                   required
                 />
@@ -465,8 +546,8 @@ export default function ManageCompanies() {
                 </label>
                 <input
                   type="text"
-                  value={newCompany.nationalCode}
-                  onChange={(e) => setNewCompany(prev => ({ ...prev, nationalCode: e.target.value.replace(/[^0-9-]/g, '') }))}
+                  value={companyForm.nationalCode}
+                  onChange={(e) => updateCompanyForm('nationalCode', e.target.value.replace(/[^0-9-]/g, ''))}
                   className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
                   required
                 />
@@ -477,8 +558,8 @@ export default function ManageCompanies() {
                 </label>
                 <input
                   type="text"
-                  value={newCompany.registrationNo}
-                  onChange={(e) => setNewCompany(prev => ({ ...prev, registrationNo: e.target.value }))}
+                  value={companyForm.registrationNo}
+                  onChange={(e) => updateCompanyForm('registrationNo', e.target.value)}
                   className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
                   required
                 />
@@ -489,30 +570,21 @@ export default function ManageCompanies() {
                 </label>
                 <input
                   type="text"
-                  value={newCompany.economicCode}
-                  onChange={(e) => setNewCompany(prev => ({ ...prev, economicCode: e.target.value }))}
+                  value={companyForm.economicCode}
+                  onChange={(e) => updateCompanyForm('economicCode', e.target.value)}
                   className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
             </div>
             <div className="mt-6 flex justify-end space-x-2 space-x-reverse">
               <button
-                onClick={() => {
-                  setShowAddCompany(false)
-                  setNewCompany({
-                    nationalId: '',
-                    companyName: '',
-                    nationalCode: '',
-                    registrationNo: '',
-                    economicCode: ''
-                  })
-                }}
+                onClick={closeCompanyForm}
                 className="px-4 py-2 bg-gray-300 text-gray-700 rounded-md hover:bg-gray-400 transition-colors"
               >
                 انصراف
               </button>
               <button
-                onClick={() => handleSaveCompany(newCompany)}
+                onClick={() => handleSaveCompany(companyForm)}
                 disabled={saving}
                 className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors disabled:opacity-50"
               >

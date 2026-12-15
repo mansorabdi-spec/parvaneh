@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { authRequired } from '../../middleware/auth.js';
 import { requirePageAccess } from '../../middleware/pageAccess.js';
-import { getPopupSettings, getAllSettings, updatePopupSettings, getFacilitatedIssuanceSetting, updateFacilitatedIssuanceSetting } from '../../controllers/siteSettings.controller.js';
+import { getPopupSettings, getAllSettings, updatePopupSettings, getFacilitatedIssuanceSetting, updateFacilitatedIssuanceSetting, getAutoReceiptApprovalSetting, updateAutoReceiptApprovalSetting } from '../../controllers/siteSettings.controller.js';
 import {
   confirmKioskPos,
   getKioskPosSettings,
@@ -17,6 +17,8 @@ const adminOnly = [authRequired, requirePageAccess('admin_site_settings')];
 router.get('/popup', getPopupSettings);
 router.get('/facilitated-issuance', getFacilitatedIssuanceSetting);
 router.put('/facilitated-issuance', ...adminOnly, updateFacilitatedIssuanceSetting);
+router.get('/auto-receipt-approval', ...adminOnly, getAutoReceiptApprovalSetting);
+router.put('/auto-receipt-approval', ...adminOnly, updateAutoReceiptApprovalSetting);
 
 // Same roles that can open the data-management menu
 router.get('/', ...adminOnly, getAllSettings);

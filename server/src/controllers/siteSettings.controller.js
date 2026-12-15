@@ -1,5 +1,10 @@
 import { getPool, sql } from '../lib/db.js';
 import { isFacilitatedIssuanceEnabled, setFacilitatedIssuanceEnabled } from '../lib/facilitatedIssue.js';
+import {
+  ensureAutoReceiptApprovalSetting,
+  isAutoReceiptApprovalEnabled,
+  setAutoReceiptApprovalEnabled
+} from '../lib/offlineReceiptCheck.js';
 
 // Ensure SiteSettings table exists and has default popup rows
 async function ensureTable(pool) {
@@ -23,6 +28,7 @@ async function ensureTable(pool) {
     IF NOT EXISTS (SELECT 1 FROM SiteSettings WHERE [Key]='popup_message')
       INSERT INTO SiteSettings ([Key],[Value],UpdatedAt) VALUES ('popup_message',N'به سامانه صدور پروانه خوش آمدید.',GETDATE());
   `);
+  await ensureAutoReceiptApprovalSetting(pool);
 }
 
 // GET /api/site-settings/popup  (public - no auth required)
@@ -111,6 +117,27 @@ export async function getFacilitatedIssuanceSetting(req, res, next) {
     const pool = await getPool();
     const enabled = await isFacilitatedIssuanceEnabled(pool);
     res.json({ enabled });
+  } catch (e) { next(e); }
+}
+
+export async function getAutoReceiptApprovalSetting(req, res, next) {
+  try {
+    const pool = await getPool();
+    const enabled = await isAutoReceiptApprovalEnabled(pool);
+    res.json({ enabled });
+  } catch (e) { next(e); }
+}
+
+export async function updateAutoReceiptApprovalSetting(req, res, next) {
+  try {
+    if (typeof req.body?.enabled !== 'boolean') {
+      return res.status(400).json({ message: 'مقدار فعال یا غیرفعال باید مشخص شود' });
+    }
+    const enabled = req.body.enabled;
+    const pool = await getPool();
+    const updatedBy = req.user?.username || req.user?.nationalCode || 'admin';
+    await setAutoReceiptApprovalEnabled(pool, enabled, updatedBy);
+    res.json({ success: true, enabled });
   } catch (e) { next(e); }
 }
 
