@@ -18,6 +18,15 @@ export function bridgeKeyOk(header) {
   return crypto.timingSafeEqual(a, b);
 }
 
+export function normalizeDeviceNo(value) {
+  if (value == null || value === '') return null;
+  const text = String(value).trim();
+  if (!/^\d+$/.test(text)) return null;
+  const number = Number(text);
+  if (!Number.isInteger(number) || number < 1 || number > 999) return null;
+  return number;
+}
+
 async function ensureSchema() {
   if (!schemaReady) {
     schemaReady = (async () => {
@@ -40,6 +49,11 @@ async function ensureSchema() {
           CREATE INDEX IX_PcPosJobs_Status_Id ON PcPosJobs (Status, Id);
         END
 
+        IF COL_LENGTH('PcPosJobs', 'DeviceNo') IS NULL
+        BEGIN
+          ALTER TABLE PcPosJobs ADD DeviceNo INT NULL;
+        END
+
         IF NOT EXISTS (SELECT * FROM sysobjects WHERE name = 'PcPosBridgeStatus' AND xtype = 'U')
         BEGIN
           CREATE TABLE PcPosBridgeStatus (
@@ -49,6 +63,17 @@ async function ensureSchema() {
             Port INT NULL,
             Paired BIT NOT NULL CONSTRAINT DF_PcPosBridge_Paired DEFAULT 0
           );
+        END
+      `);
+      await pool.request().query(`
+        UPDATE PcPosJobs SET DeviceNo = 1 WHERE DeviceNo IS NULL;
+
+        IF NOT EXISTS (
+          SELECT 1 FROM sys.indexes
+          WHERE name = 'IX_PcPosJobs_Device_Status' AND object_id = OBJECT_ID('PcPosJobs')
+        )
+        BEGIN
+          CREATE INDEX IX_PcPosJobs_Device_Status ON PcPosJobs (DeviceNo, Status, Id);
         END
       `);
     })().catch((error) => {
@@ -63,37 +88,111 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function recordHeartbeat({ host, port, paired }) {
+function mapDevice(row) {
+  if (!row) return null;
+  const online = Boolean(row.LastSeen) && Date.now() - new Date(row.LastSeen).getTime() < ONLINE_MS;
+  return {
+    deviceNo: Number(row.Id),
+    host: row.Host || '',
+    port: row.Port || '',
+    paired: Boolean(row.Paired),
+    online,
+    lastSeen: row.LastSeen || null,
+  };
+}
+
+export async function recordHeartbeat({ deviceNo, host, port, paired }) {
   await ensureSchema();
+  const id = normalizeDeviceNo(deviceNo) || 1;
   const pool = await getPool();
   await pool.request()
+    .input('Id', sql.Int, id)
     .input('Host', sql.NVarChar(253), host || null)
     .input('Port', sql.Int, Number.isInteger(Number(port)) ? Number(port) : null)
     .input('Paired', sql.Bit, paired ? 1 : 0)
     .query(`
-      IF EXISTS (SELECT 1 FROM PcPosBridgeStatus WHERE Id = 1)
+      IF EXISTS (SELECT 1 FROM PcPosBridgeStatus WHERE Id = @Id)
         UPDATE PcPosBridgeStatus
         SET LastSeen = GETDATE(), Host = @Host, Port = @Port, Paired = @Paired
-        WHERE Id = 1;
+        WHERE Id = @Id;
       ELSE
         INSERT INTO PcPosBridgeStatus (Id, LastSeen, Host, Port, Paired)
-        VALUES (1, GETDATE(), @Host, @Port, @Paired);
+        VALUES (@Id, GETDATE(), @Host, @Port, @Paired);
     `);
   await failStuckJobs();
 }
 
-async function readStatusRow() {
+async function readStatusRows() {
   await ensureSchema();
   const pool = await getPool();
-  const result = await pool.request().query('SELECT TOP 1 * FROM PcPosBridgeStatus WHERE Id = 1');
-  return result.recordset[0] || null;
+  const result = await pool.request().query('SELECT * FROM PcPosBridgeStatus ORDER BY Id');
+  return result.recordset;
 }
 
-export async function bridgeIsOnline() {
+export async function listPosDevices() {
+  const rows = await readStatusRows();
+  return rows.map(mapDevice);
+}
+
+export async function getDeviceLink(deviceNo) {
+  const id = normalizeDeviceNo(deviceNo);
+  if (!id) return null;
+  const rows = await readStatusRows();
+  return mapDevice(rows.find((row) => Number(row.Id) === id)) || {
+    deviceNo: id,
+    host: '',
+    port: '',
+    paired: false,
+    online: false,
+    lastSeen: null,
+  };
+}
+
+export async function markDevicePaired(deviceNo) {
+  const id = normalizeDeviceNo(deviceNo);
+  if (!id) return;
+  await ensureSchema();
+  const pool = await getPool();
+  await pool.request()
+    .input('Id', sql.Int, id)
+    .query(`
+      UPDATE PcPosBridgeStatus
+      SET Paired = 1, LastSeen = GETDATE()
+      WHERE Id = @Id
+    `);
+}
+
+export async function bridgeIsOnline(deviceNo = null) {
   if (!bridgeModeEnabled()) return true;
-  const row = await readStatusRow();
-  if (!row?.LastSeen) return false;
-  return Date.now() - new Date(row.LastSeen).getTime() < ONLINE_MS;
+  const id = normalizeDeviceNo(deviceNo);
+  const devices = await listPosDevices();
+  if (id) return Boolean(devices.find((device) => device.deviceNo === id)?.online);
+  return devices.some((device) => device.online);
+}
+
+export function bridgePurchaseBlock(device) {
+  if (!device?.online) {
+    return device?.deviceNo
+      ? `رایانه کارتخوان شماره ${device.deviceNo} به سامانه وصل نیست. مبلغی ارسال نشده است.`
+      : 'رایانه کنار کارتخوان به سامانه وصل نیست. مبلغی ارسال نشده است.';
+  }
+  if (!device.paired) {
+    return `کارتخوان شماره ${device.deviceNo} هنوز جفت نشده است. در تنظیمات سایت همین شماره را انتخاب کنید و کد را وارد کنید. مبلغی ارسال نشده است.`;
+  }
+  return null;
+}
+
+export async function resolvePurchaseDevice(requested) {
+  const explicit = normalizeDeviceNo(requested);
+  const devices = await listPosDevices();
+  if (explicit) {
+    return {
+      deviceNo: explicit,
+      device: devices.find((device) => device.deviceNo === explicit) || await getDeviceLink(explicit),
+    };
+  }
+  if (devices.length === 1) return { deviceNo: devices[0].deviceNo, device: devices[0] };
+  return { deviceNo: null, device: null };
 }
 
 function bridgeKeyReady() {
@@ -108,24 +207,26 @@ export async function getPosConnectionView() {
       online: true,
       lastSeen: null,
       bridgeKeyReady: bridgeKeyReady(),
+      devices: [],
     };
   }
-  const row = await readStatusRow();
-  const online = Boolean(row?.LastSeen) && Date.now() - new Date(row.LastSeen).getTime() < ONLINE_MS;
+  const devices = await listPosDevices();
+  const current = devices.find((device) => device.deviceNo === 1) || devices[0] || null;
   return {
-    host: row?.Host || '',
-    port: row?.Port || '',
-    paired: Boolean(row?.Paired),
+    host: current?.host || '',
+    port: current?.port || '',
+    paired: Boolean(current?.paired),
     bridge: true,
-    online,
-    lastSeen: row?.LastSeen || null,
+    online: Boolean(current?.online),
+    lastSeen: current?.lastSeen || null,
+    deviceNo: current?.deviceNo || null,
     bridgeKeyReady: bridgeKeyReady(),
+    devices,
   };
 }
 
-const OFFLINE_MESSAGE = 'رایانه کنار کارتخوان به سامانه وصل نیست. مبلغی ارسال نشده است.';
-
-export function offlineResult() {
+export function offlineResult(deviceNo = null) {
+  const number = normalizeDeviceNo(deviceNo);
   return {
     ok: false,
     offline: true,
@@ -133,23 +234,93 @@ export function offlineResult() {
     shouldRetry: true,
     shouldInquiry: false,
     needsPairing: false,
-    message: OFFLINE_MESSAGE,
+    message: number
+      ? `رایانه کارتخوان شماره ${number} به سامانه وصل نیست. مبلغی ارسال نشده است.`
+      : 'رایانه کنار کارتخوان به سامانه وصل نیست. مبلغی ارسال نشده است.',
   };
 }
 
-export async function enqueueJob(kind, payload, requestId = null) {
+export async function enqueueJob(kind, payload, requestId = null, deviceNo = null) {
   await ensureSchema();
+  const idNo = normalizeDeviceNo(deviceNo);
+  if (!idNo) {
+    const error = new Error('شماره کارتخوان برای این درخواست مشخص نیست');
+    error.status = 400;
+    throw error;
+  }
   const pool = await getPool();
   const result = await pool.request()
     .input('Kind', sql.NVarChar(20), kind)
-    .input('Payload', sql.NVarChar(sql.MAX), JSON.stringify(payload || {}))
+    .input('Payload', sql.NVarChar(sql.MAX), JSON.stringify({ ...(payload || {}), deviceNo: idNo }))
     .input('RequestId', sql.BigInt, requestId ?? null)
+    .input('DeviceNo', sql.Int, idNo)
     .query(`
-      INSERT INTO PcPosJobs (Kind, Payload, Status, RequestId)
+      INSERT INTO PcPosJobs (Kind, Payload, Status, RequestId, DeviceNo)
       OUTPUT INSERTED.Id
-      VALUES (@Kind, @Payload, N'pending', @RequestId)
+      VALUES (@Kind, @Payload, N'pending', @RequestId, @DeviceNo)
     `);
   return result.recordset[0].Id;
+}
+
+export async function deviceHasOpenPurchase(deviceNo) {
+  await ensureSchema();
+  const pool = await getPool();
+  const result = await pool.request()
+    .input('DeviceNo', sql.Int, deviceNo)
+    .query(`
+      SELECT COUNT(*) AS Busy
+      FROM PcPosJobs
+      WHERE DeviceNo = @DeviceNo
+        AND Kind = N'purchase'
+        AND Status IN (N'pending', N'running')
+    `);
+  return Number(result.recordset[0]?.Busy) > 0;
+}
+
+async function findPurchaseJob(transactionId) {
+  await ensureSchema();
+  const pool = await getPool();
+  const result = await pool.request()
+    .input('Tx', sql.NVarChar(20), String(transactionId))
+    .query(`
+      SELECT TOP 1 Id, Status, DeviceNo
+      FROM PcPosJobs
+      WHERE Kind = N'purchase'
+        AND JSON_VALUE(Payload, '$.transactionId') = @Tx
+      ORDER BY Id DESC
+    `);
+  return result.recordset[0] || null;
+}
+
+export async function findPurchaseDeviceNo(transactionId) {
+  const job = await findPurchaseJob(transactionId);
+  return normalizeDeviceNo(job?.DeviceNo);
+}
+
+export async function pendingPurchaseMessage(transactionId) {
+  const job = await findPurchaseJob(transactionId);
+  const deviceNo = normalizeDeviceNo(job?.DeviceNo);
+  if (!job || !deviceNo) return null;
+  if (job.Status !== 'pending' && job.Status !== 'running') return null;
+  if (job.Status === 'pending') {
+    const pool = await getPool();
+    const ahead = await pool.request()
+      .input('DeviceNo', sql.Int, deviceNo)
+      .input('Id', sql.Int, job.Id)
+      .query(`
+        SELECT COUNT(*) AS Ahead
+        FROM PcPosJobs
+        WHERE DeviceNo = @DeviceNo
+          AND Kind = N'purchase'
+          AND Status IN (N'pending', N'running')
+          AND Id < @Id
+      `);
+    if (Number(ahead.recordset[0]?.Ahead) > 0) {
+      return `کارتخوان شماره ${deviceNo} مشغول پرداخت دیگری است. این پرداخت در نوبت همان دستگاه مانده است.`;
+    }
+    return `مبلغ برای کارتخوان شماره ${deviceNo} فرستاده شد. کارت را بکشید و رمز را وارد کنید.`;
+  }
+  return `مبلغ روی کارتخوان شماره ${deviceNo} است. کارت را بکشید و رمز را وارد کنید.`;
 }
 
 export async function findOpenPurchase(requestId) {
@@ -177,15 +348,19 @@ async function getJob(id) {
   return result.recordset[0] || null;
 }
 
-export async function claimJob() {
+export async function claimJob(deviceNo) {
   await ensureSchema();
   await failStuckJobs();
+  const idNo = normalizeDeviceNo(deviceNo) || 1;
   const pool = await getPool();
-  const result = await pool.request().query(`
+  const result = await pool.request()
+    .input('DeviceNo', sql.Int, idNo)
+    .query(`
     ;WITH nextJob AS (
       SELECT TOP (1) *
       FROM PcPosJobs WITH (ROWLOCK, READPAST, UPDLOCK)
       WHERE Status = N'pending'
+        AND DeviceNo = @DeviceNo
       ORDER BY Id
     )
     UPDATE nextJob
@@ -238,9 +413,11 @@ export async function waitForJob(id, timeoutMs) {
   return { ok: false, timedOut: true, message: 'رایانه کنار کارتخوان در مهلت مقرر پاسخ نداد' };
 }
 
-export async function runOnBridge(kind, payload, timeoutMs, requestId = null) {
-  if (!(await bridgeIsOnline())) return offlineResult();
-  const id = await enqueueJob(kind, payload, requestId);
+export async function runOnBridge(kind, payload, timeoutMs, requestId = null, deviceNo = null) {
+  const idNo = normalizeDeviceNo(deviceNo);
+  if (!idNo) return { ok: false, message: 'شماره کارتخوان مشخص نیست' };
+  if (!(await bridgeIsOnline(idNo))) return offlineResult(idNo);
+  const id = await enqueueJob(kind, payload, requestId, idNo);
   return waitForJob(id, timeoutMs);
 }
 

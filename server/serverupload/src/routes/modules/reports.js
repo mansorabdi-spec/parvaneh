@@ -6,7 +6,8 @@ import {
   getVehicleDetailReport,
   getComprehensiveReportMeta,
   postComprehensiveReport,
-  exportComprehensiveReport
+  exportComprehensiveReport,
+  getAutoReceiptApprovals
 } from '../../controllers/reports.controller.js';
 
 const router = Router();
@@ -18,5 +19,6 @@ router.get('/activity-licenses/:vehicleId', authRequired, requireRole('Admin'), 
 router.get('/comprehensive/meta', authRequired, requirePageAccess('admin_reports_comprehensive'), getComprehensiveReportMeta);
 router.post('/comprehensive', authRequired, requirePageAccess('admin_reports_comprehensive'), postComprehensiveReport);
 router.post('/comprehensive/export', authRequired, requirePageAccess('admin_reports_comprehensive'), exportComprehensiveReport);
+router.get('/auto-receipt-approvals', authRequired, requirePageAccess('admin_reports_auto_receipt'), getAutoReceiptApprovals);
 
 export default router;

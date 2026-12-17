@@ -7,6 +7,7 @@ const emptyFilters = {
   q: '',
   status: '',
   licenseTypeId: '',
+  autoApproved: '',
   fromDate: '',
   toDate: ''
 }
@@ -59,6 +60,7 @@ export default function AdminAutoReceiptApprovals() {
         trackingNo: filters.trackingNo || undefined,
         q: filters.q || undefined,
         status: filters.status || undefined,
+        autoApproved: filters.autoApproved || undefined,
         licenseTypeId: filters.licenseTypeId || undefined,
         fromDate: filters.fromDate || undefined,
         toDate: filters.toDate || undefined
@@ -93,7 +95,7 @@ export default function AdminAutoReceiptApprovals() {
         تایید خودکار فیش غیر از پوز
       </div>
       <p style={{ margin: '0 0 16px', color: '#4b5563', fontSize: '14px' }}>
-        پرونده‌هایی که پرداختشان غیر از پوز بوده و سامانه پس از تطبیق مبلغ، شماره رسید و تاریخ فیش، به‌جای کارشناس مالی آن‌ها را تایید کرده است.
+        همه پرونده‌هایی که OCR فیش بانکی‌شان را خوانده است. با فیلتر زیر فقط پرونده‌هایی را ببینید که وضعیت فیش بانکی‌شان به‌صورت خودکار تایید شده است.
       </p>
 
       <form onSubmit={applyFilters} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '16px' }}>
@@ -115,6 +117,11 @@ export default function AdminAutoReceiptApprovals() {
             <option key={item.Id || item.ID} value={item.Id || item.ID}>{item.Name}</option>
           ))}
         </select>
+        <select value={draft.autoApproved} onChange={(event) => setDraft((prev) => ({ ...prev, autoApproved: event.target.value }))} style={inputStyle}>
+          <option value="">همه بررسی‌های OCR</option>
+          <option value="yes">فیش بانکی تایید خودکار شده</option>
+          <option value="no">فیش بانکی تایید خودکار نشده</option>
+        </select>
         <select value={draft.status} onChange={(event) => setDraft((prev) => ({ ...prev, status: event.target.value }))} style={inputStyle}>
           <option value="">همه وضعیت‌های فعلی</option>
           <option value="InProgress">در جریان</option>
@@ -124,11 +131,11 @@ export default function AdminAutoReceiptApprovals() {
           <option value="Cancelled">ابطال شده</option>
         </select>
         <label style={{ fontSize: '13px', color: '#374151' }}>
-          تایید از تاریخ
+          بررسی از تاریخ
           <input type="date" value={draft.fromDate} onChange={(event) => setDraft((prev) => ({ ...prev, fromDate: event.target.value }))} style={{ ...inputStyle, marginTop: 4 }} />
         </label>
         <label style={{ fontSize: '13px', color: '#374151' }}>
-          تایید تا تاریخ
+          بررسی تا تاریخ
           <input type="date" value={draft.toDate} onChange={(event) => setDraft((prev) => ({ ...prev, toDate: event.target.value }))} style={{ ...inputStyle, marginTop: 4 }} />
         </label>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'end' }}>
@@ -156,7 +163,7 @@ export default function AdminAutoReceiptApprovals() {
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
           <thead style={{ background: '#f3f4f6' }}>
             <tr>
-              {['شماره پروانه', 'نوع پروانه', 'عملیات', 'متقاضی', 'پلاک', 'مبلغ', 'شماره رسید', 'تاریخ پرداخت', 'تاریخ تایید سامانه', 'وضعیت فعلی', 'پرونده'].map((title) => (
+              {['شماره پروانه', 'نوع پروانه', 'عملیات', 'متقاضی', 'پلاک', 'مبلغ', 'شماره رسید', 'تاریخ پرداخت', 'نتیجه OCR', 'تایید خودکار فیش', 'تاریخ بررسی', 'وضعیت فعلی', 'پرونده'].map((title) => (
                 <th key={title} style={thStyle}>{title}</th>
               ))}
             </tr>
@@ -164,7 +171,7 @@ export default function AdminAutoReceiptApprovals() {
           <tbody>
             {!loading && (result?.rows || []).length === 0 ? (
               <tr>
-                <td colSpan={11} style={{ ...tdStyle, color: '#6b7280' }}>پرونده‌ای با تایید خودکار فیش پیدا نشد</td>
+                <td colSpan={13} style={{ ...tdStyle, color: '#6b7280' }}>پرونده‌ای که OCR بررسی کرده باشد پیدا نشد</td>
               </tr>
             ) : (result?.rows || []).map((row, index) => (
               <tr key={row.historyId || row.requestId} style={{ background: index % 2 === 0 ? 'white' : '#f9fafb' }}>
@@ -179,6 +186,8 @@ export default function AdminAutoReceiptApprovals() {
                 <td style={tdStyle}>{formatAmount(row.amount)}</td>
                 <td style={tdStyle}>{row.receiptNo || '-'}</td>
                 <td style={tdStyle}>{row.payDate || '-'}</td>
+                <td style={{ ...tdStyle, whiteSpace: 'normal', minWidth: 180 }} title={row.notes || ''}>{row.reviewResult || '-'}</td>
+                <td style={tdStyle}>{row.autoApproved ? 'بله' : 'خیر'}</td>
                 <td style={tdStyle}>{formatDateTime(row.approvedAt)}</td>
                 <td style={tdStyle}>{row.statusLabel || '-'}</td>
                 <td style={tdStyle}>

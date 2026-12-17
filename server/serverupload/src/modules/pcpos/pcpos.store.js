@@ -95,6 +95,34 @@ export async function insertTransaction(row) {
   return result.recordset[0].Id;
 }
 
+const transactionWaiters = new Map();
+
+function wakeTransaction(id, row) {
+  const key = Number(id);
+  const set = transactionWaiters.get(key);
+  if (!set) return;
+  transactionWaiters.delete(key);
+  for (const resolve of set) resolve(row);
+}
+
+export function waitForTransactionResult(id, timeoutMs) {
+  const key = Number(id);
+  return new Promise((resolve) => {
+    const set = transactionWaiters.get(key) || new Set();
+    transactionWaiters.set(key, set);
+    const timer = setTimeout(() => {
+      set.delete(finish);
+      if (set.size === 0) transactionWaiters.delete(key);
+      resolve(null);
+    }, timeoutMs);
+    const finish = (row) => {
+      clearTimeout(timer);
+      resolve(row);
+    };
+    set.add(finish);
+  });
+}
+
 export async function updateTransaction(id, row) {
   await ensureSchema();
   const pool = await getPool();
@@ -132,6 +160,7 @@ export async function updateTransaction(id, row) {
           UpdatedAt = GETDATE()
       WHERE Id = @Id
     `);
+  if (row.outcome && row.outcome !== 'pending') wakeTransaction(id, row);
 }
 
 export async function getTransaction(id) {

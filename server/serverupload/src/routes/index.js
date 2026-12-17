@@ -29,6 +29,8 @@ import siteSettingsRouter from './modules/siteSettings.js';
 import kioskRouter from './modules/kiosk.js';
 import pcposRouter from '../modules/pcpos/pcpos.routes.js';
 import posBridgeRouter from '../modules/pcpos/pcpos.bridge.routes.js';
+import ocrTestRouter from './modules/ocrTest.js';
+import ocrBridgeRouter from './modules/ocrBridge.js';
 
 const router = Router();
 
@@ -59,6 +61,8 @@ router.use('/printlog', printlogRouter);
 router.use('/license-history', licenseHistoryRouter);
 router.use('/plate-service', plateServiceRouter);
 router.use('/site-settings', siteSettingsRouter);
+router.use('/ocr-test', ocrTestRouter);
+router.use('/ocr-bridge', ocrBridgeRouter);
 router.use('/kiosk', kioskRouter);
 router.use('/pos-bridge', posBridgeRouter);
 router.use('/', pcposRouter);

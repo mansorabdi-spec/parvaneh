@@ -1,6 +1,11 @@
 import { sql } from './db.js';
 
-const NOTE_PREFIX = 'تایید خودکار فیش پرداخت غیر از پوز';
+const APPROVED_PREFIX = 'تایید خودکار فیش پرداخت غیر از پوز';
+const OCR_REVIEW_PREFIXES = [
+  APPROVED_PREFIX,
+  'بررسی خودکار فیش پرداخت غیر از پوز',
+  'بررسی خودکار فیش انجام نشد چون تصویر خوانده نشد'
+];
 
 const STATUS_LABELS = {
   Approved: 'تایید شده',
@@ -87,16 +92,23 @@ export async function queryAutoReceiptApprovals(pool, query) {
   const search = String(query.q || '').trim();
   const status = String(query.status || '').trim();
   const licenseTypeId = Number(query.licenseTypeId) || 0;
+  const autoApproved = String(query.autoApproved || '').trim();
 
   const request = pool.request();
+  const reviewMatch = OCR_REVIEW_PREFIXES.map((prefix, index) => {
+    const name = `ReviewPrefix${index}`;
+    request.input(name, sql.NVarChar(200), `${prefix}%`);
+    return `h.Notes LIKE @${name}`;
+  }).join(' OR ');
+  request.input('ApprovedPrefix', sql.NVarChar(200), `${APPROVED_PREFIX}%`);
   const filters = [
-    `h.ActionType = N'Approved'`,
     `h.ActionByUserId IS NULL`,
     `h.ActionByUserName = N'سامانه'`,
     `LTRIM(RTRIM(h.ActionByRole)) IN (N'کارشناس مالی', N'Financial Expert')`,
-    `h.Notes LIKE @NotePrefix`
+    `(${reviewMatch})`
   ];
-  request.input('NotePrefix', sql.NVarChar(200), `${NOTE_PREFIX}%`);
+  if (autoApproved === 'yes') filters.push('h.Notes LIKE @ApprovedPrefix');
+  if (autoApproved === 'no') filters.push('h.Notes NOT LIKE @ApprovedPrefix');
   request.input('Offset', sql.Int, (page - 1) * pageSize);
   request.input('PageSize', sql.Int, pageSize);
 
@@ -142,6 +154,7 @@ export async function queryAutoReceiptApprovals(pool, query) {
         h.RequestID,
         h.CreatedAt AS ApprovedAt,
         h.Notes,
+        CASE WHEN h.Notes LIKE @ApprovedPrefix THEN 1 ELSE 0 END AS AutoApproved,
         vr.TrackingNo,
         vr.Status,
         COALESCE(NULLIF(LTRIM(RTRIM(vr.NationalCode)), N''), v.RegistrarNationalCode) AS NationalCode,
@@ -195,6 +208,8 @@ export async function queryAutoReceiptApprovals(pool, query) {
       requestId: row.RequestID,
       approvedAt: row.ApprovedAt,
       notes: row.Notes,
+      autoApproved: Boolean(row.AutoApproved),
+      reviewResult: String(row.Notes || '').split('\n')[0],
       trackingNo: row.TrackingNo,
       status: row.Status,
       statusLabel: STATUS_LABELS[row.Status] || row.Status || '',

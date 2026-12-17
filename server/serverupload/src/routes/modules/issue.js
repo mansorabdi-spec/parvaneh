@@ -3,6 +3,12 @@ import multer from 'multer';
 import { upsertVehicle, upsertPersonal, listPersonalDocuments, savePersonalDocument, deletePersonalDocument, getPersonalDocumentContent, getPersonByNationalCode, listVehicleDocuments, saveVehicleDocument, deleteVehicleDocument, getVehicleDocumentContent, getVehicleByChassis, listVehicleDiscountDocuments, saveVehicleDiscountDocument, deleteVehicleDiscountDocument, getVehicleDiscountDocumentContent, createVehicleRequest, getVehicleByVin, checkPendingRequestByVin, checkVinRegistration, listEmploymentDiscountDocuments, saveEmploymentDiscountDocument, deleteEmploymentDiscountDocument, getEmploymentDiscountDocumentContent, createEmploymentRequest, createExploitationRequest, renewVehicleRequest, renewExploitationRequest } from '../../controllers/issue.controller.js';
 import { upsertCompany, getCompanyByNationalId, getCompanyByOwnerNationalCode, uploadCompanyDocument, getCompanyDocuments, getCompanyDocumentContent, deleteCompanyDocument } from '../../controllers/issue.company.js';
 import { authRequired } from '../../middleware/auth.js';
+import {
+  createFacilitatedActivityRequest,
+  createFacilitatedEmploymentRequest,
+  getFacilitatedRequest,
+  submitFacilitatedRequest
+} from '../../lib/facilitatedIssue.js';
 
 const router = Router();
 
@@ -79,6 +85,10 @@ router.get('/employment/:nationalCode/discount-documents/:docId/content', getEmp
 router.post('/vehicle/:vehicleId/finalize', authRequired, createVehicleRequest);
 // Finalize employment request
 router.post('/employment/finalize', authRequired, createEmploymentRequest);
+router.post('/facilitated/activity', authRequired, createFacilitatedActivityRequest);
+router.post('/facilitated/employment', authRequired, createFacilitatedEmploymentRequest);
+router.get('/facilitated/requests/:requestId', authRequired, getFacilitatedRequest);
+router.post('/facilitated/requests/:requestId/submit', authRequired, submitFacilitatedRequest);
 // Finalize exploitation request
 router.post('/exploitation/finalize', authRequired, createExploitationRequest);
 

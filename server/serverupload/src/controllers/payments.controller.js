@@ -4,6 +4,9 @@ import { getPool, sql } from '../lib/db.js';
 import { ensureOnlinePaymentChannel } from '../lib/ensureOnlinePaymentChannel.js';
 import { ensureOfflinePayType } from '../lib/ensureOfflinePayType.js';
 import { initializeWorkflow } from './workflow.controller.js';
+import { markFacilitatedPaidAwaitingCompletion } from '../lib/facilitatedIssue.js';
+import { scheduleOfflineReceiptCheck } from '../lib/offlineReceiptCheck.js';
+import { formatStoredPayDate } from '../lib/receiptMatch.js';
 
 const PAYABLE_REQUEST_STATUSES = ['Pending', 'AwaitingPayment'];
 
@@ -189,7 +192,7 @@ export async function createOfflinePayment(req, res, next) {
       .input('TrackingNo', sql.NVarChar(30), value.trackingNo)
       .input('Amount', sql.Int, value.amount)
       .input('CalculatedAmount', sql.BigInt, value.calculatedAmount ?? value.amount)
-      .input('PayDate', sql.NVarChar(10), value.payDate)
+      .input('PayDate', sql.NVarChar(10), formatStoredPayDate(value.payDate))
       .input('ReceiptNo', sql.NVarChar(50), value.receiptNo)
       .input('Description', sql.NVarChar(sql.MAX), value.description ?? null)
       .input('BankName', sql.NVarChar(100), value.bankName ?? null)
@@ -214,6 +217,7 @@ export async function createOfflinePayment(req, res, next) {
               )`);
     
     // Activate workflow after successful offline payment
+    let scheduleReceiptCheck = false;
     if (requestId) {
       console.log(`💳 Offline payment received for request ${requestId}, activating workflow`);
       
@@ -233,7 +237,11 @@ export async function createOfflinePayment(req, res, next) {
         .input('RequestID', sql.BigInt, requestId)
         .query(`SELECT COUNT(*) AS Count FROM RequestWorkflowSteps WHERE RequestID = @RequestID AND StepOrder > 0`);
       
-      if (workflowCheck.recordset[0].Count > 0) {
+      const deferredOffline = await markFacilitatedPaidAwaitingCompletion(pool, requestId, submittedByUserId);
+      if (deferredOffline) {
+        console.log(`⏸️ Facilitated request ${requestId} paid offline; expert referral waits for completion`);
+      } else if (workflowCheck.recordset[0].Count > 0) {
+        scheduleReceiptCheck = true;
         // Workflow steps already exist
         
         // Check if this is an exploitation license in AwaitingPayment status
@@ -317,7 +325,12 @@ export async function createOfflinePayment(req, res, next) {
         // Initialize workflow using the old method
         console.log(`📝 No workflow steps found, initializing workflow for request ${requestId}`);
         await initializeWorkflow(requestId, submittedByUserId, pool, 'offline');
+        scheduleReceiptCheck = true;
       }
+    }
+
+    if (scheduleReceiptCheck && value.payType !== 'پوز' && attachmentBinary) {
+      scheduleOfflineReceiptCheck(requestId);
     }
     
     return res.status(201).json(r.recordset[0]);
@@ -1022,8 +1035,11 @@ export async function verifyPayment(req, res, next) {
             
             console.log(`   - Workflow steps count (total): ${workflowCheck.recordset[0].Count}`);
             
-            // Only initialize workflow if it doesn't exist yet (no steps at all)
-            if (workflowCheck.recordset[0].Count === 0) {
+            const deferredOnline = await markFacilitatedPaidAwaitingCompletion(pool, requestId, userId);
+            // Facilitated issuance stays with the applicant until fields and documents are complete.
+            if (deferredOnline) {
+              console.log(`⏸️ Facilitated request ${requestId} paid online; expert referral waits for completion`);
+            } else if (workflowCheck.recordset[0].Count === 0) {
               console.log(`💳 Online payment verified for request ${requestId}, initializing workflow`);
               // Online payment - skip financial expert step
               await initializeWorkflow(requestId, userId, pool, 'online');

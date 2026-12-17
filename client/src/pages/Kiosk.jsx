@@ -74,15 +74,28 @@ export default function Kiosk() {
   const [posStatus, setPosStatus] = useState(null)
   const [banner, setBanner] = useState(null)
 
-  const loadUnpaid = async (code) => {
+  const loadUnpaid = async (code, { quiet = false } = {}) => {
     const res = await fetch(`/api/kiosk/unpaid/${code}`)
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
-      setError(data.message || 'خطا در دریافت اطلاعات')
+      if (!quiet) setError(data.message || 'خطا در دریافت اطلاعات')
       return null
     }
     setResult(data)
     return data
+  }
+
+  const refreshUnpaidAfterPayment = async (requestId) => {
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      try {
+        const data = await loadUnpaid(nationalCode, { quiet: true })
+        if (data && !data.items?.some((row) => row.requestId === requestId)) return
+      } catch {
+        setError('پرداخت ثبت شد، اما فهرست پرونده‌ها تازه نشد')
+        return
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400))
+    }
   }
 
   const submit = async (e) => {
@@ -126,11 +139,7 @@ export default function Kiosk() {
         lines: paymentResultLines(data)
       })
       setPosStatus(null)
-      try {
-        await loadUnpaid(nationalCode)
-      } catch {
-        setError('پرداخت ثبت شد، اما فهرست پرونده‌ها تازه نشد')
-      }
+      refreshUnpaidAfterPayment(item.requestId)
       return
     }
     setPosStatus({
@@ -148,8 +157,10 @@ export default function Kiosk() {
     const started = Date.now()
     while (Date.now() - started < 240000) {
       try {
-        const res = await fetch(`/api/kiosk/pos/transactions/${transactionId}?nationalCode=${encodeURIComponent(nationalCode)}`, {
-          signal: AbortSignal.timeout(5000)
+        const res = await fetch(`/api/kiosk/pos/transactions/${transactionId}?nationalCode=${encodeURIComponent(nationalCode)}&t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' },
+          signal: AbortSignal.timeout(25000)
         })
         const data = await res.json().catch(() => ({}))
         if (!res.ok && !data.outcome) {
@@ -171,10 +182,11 @@ export default function Kiosk() {
           await applyPosResult(item, data)
           return
         }
+        continue
       } catch {
         // The card reader can still be finishing. Keep the waiting message.
       }
-      await new Promise((resolve) => setTimeout(resolve, 1000))
+      await new Promise((resolve) => setTimeout(resolve, 300))
     }
     setPosStatus({
       requestId: item.requestId,

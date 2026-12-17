@@ -7,7 +7,7 @@ import { initializeWorkflow } from './workflow.controller.js';
 import { markFacilitatedPaidAwaitingCompletion } from '../lib/facilitatedIssue.js';
 import { savePcPosSettings } from '../modules/pcpos/pcpos.config.js';
 import { confirmPairing, inquiry, paymentInProgress, releaseStalePurchase, startPairing, startPurchase } from '../modules/pcpos/pcpos.service.js';
-import { getLatestPurchaseByRequestId, getTransaction, insertTransaction, updateTransaction } from '../modules/pcpos/pcpos.store.js';
+import { getLatestPurchaseByRequestId, getTransaction, insertTransaction, updateTransaction, waitForTransactionResult } from '../modules/pcpos/pcpos.store.js';
 import {
   bridgeModeEnabled,
   bridgePurchaseBlock,
@@ -578,7 +578,24 @@ async function advanceWorkflowAfterCardPayment(pool, request, userId) {
   }
 }
 
+async function requestWithStatus(pool, request) {
+  if (request?.RequestStatus) return request;
+  const result = await pool.request()
+    .input('RequestID', sql.BigInt, request.RequestID)
+    .query(`
+      SELECT TOP 1
+        RequestID,
+        TrackingNo,
+        Status AS RequestStatus,
+        VehicleID
+      FROM VehicleRequests WITH (NOLOCK)
+      WHERE RequestID = @RequestID
+    `);
+  return result.recordset[0] ? { ...request, ...result.recordset[0] } : request;
+}
+
 async function recordCardPayment(pool, { request, userId, amount, rrn, stan, responseCode }) {
+  const fullRequest = await requestWithStatus(pool, request);
   const existing = await pool.request()
     .input('RequestID', sql.BigInt, request.RequestID)
     .query(`
@@ -613,10 +630,24 @@ async function recordCardPayment(pool, { request, userId, amount, rrn, stan, res
       `);
   }
   try {
-    await advanceWorkflowAfterCardPayment(pool, request, userId);
+    await advanceWorkflowAfterCardPayment(pool, fullRequest, userId);
   } catch (error) {
     console.error('[kiosk-pos] payment recorded but workflow was not advanced:', error.message);
   }
+}
+
+const cardPaymentTail = new Map();
+
+function recordCardPaymentOnce(pool, args) {
+  const key = String(args.request?.RequestID || '');
+  if (!key) return recordCardPayment(pool, args);
+  const previous = cardPaymentTail.get(key) || Promise.resolve();
+  const run = previous.catch(() => {}).then(() => recordCardPayment(pool, args));
+  const tracked = run.finally(() => {
+    if (cardPaymentTail.get(key) === tracked) cardPaymentTail.delete(key);
+  });
+  cardPaymentTail.set(key, tracked);
+  return tracked;
 }
 
 function readNationalCode(value) {
@@ -640,7 +671,7 @@ async function beginCardPurchase(res, { pool, request, userId, deviceNo }) {
 
     const latest = await getLatestPurchaseByRequestId(request.RequestID);
     if (latest?.Outcome === 'success') {
-      await recordCardPayment(pool, {
+      await recordCardPaymentOnce(pool, {
         request,
         userId,
         amount,
@@ -769,7 +800,7 @@ async function beginCardPurchase(res, { pool, request, userId, deviceNo }) {
       posLog(`[kiosk-pos] device result request=${request.RequestID} outcome=${result.outcome} code=${result.responseCode || '-'} rrn=${result.rrn || '-'}`);
       if (result.outcome !== 'success') return;
       try {
-        await recordCardPayment(pool, {
+        await recordCardPaymentOnce(pool, {
           request,
           userId,
           amount,
@@ -848,55 +879,83 @@ export async function getKioskPosTransaction(req, res, next) {
     const request = await findOwnedRequest(pool, user.Id, stored.RequestId);
     if (!request) return res.status(404).json({ message: 'این تراکنش به پرونده شما تعلق ندارد' });
 
-    if (stored.Outcome === 'pending') {
-      const waiting = bridgeModeEnabled() ? await pendingPurchaseMessage(stored.Id) : null;
+    res.setHeader('Cache-Control', 'no-store');
+    let current = stored;
+    if (current.Outcome === 'pending') {
+      const pendingWait = waitForTransactionResult(current.Id, 20000);
+      const again = await getTransaction(transactionId);
+      if (again && again.Outcome !== 'pending') {
+        current = again;
+      } else {
+        const update = await pendingWait;
+        if (update) {
+          current = {
+            ...current,
+            Outcome: update.outcome,
+            ResponseCode: update.responseCode || null,
+            Rrn: update.rrn || null,
+            Stan: update.stan || null,
+            PanMasked: update.pan || null,
+            MerchantId: update.merchantId || null,
+            TerminalId: update.terminalId || null,
+            PosDateTime: update.dateTime || null,
+            Amount: update.amount || current.Amount,
+            ErrorMessage: update.errorMessage || null,
+          };
+        } else if (again) {
+          current = await getTransaction(transactionId) || again;
+        }
+      }
+    }
+
+    if (current.Outcome === 'pending') {
+      const waiting = bridgeModeEnabled() ? await pendingPurchaseMessage(current.Id) : null;
       return res.json({
         outcome: 'pending',
-        transactionId: stored.Id,
+        transactionId: current.Id,
         message: waiting || 'مبلغ روی کارتخوان است. کارت را بکشید و رمز را وارد کنید.',
         shouldInquiry: false,
         shouldRetry: false,
-        amount: stored.Amount == null ? null : Number(stored.Amount)
+        amount: current.Amount == null ? null : Number(current.Amount)
       });
     }
 
-    let paid = false;
-    const amount = Math.round(Number(stored.Amount) || 0);
-    if (stored.Outcome === 'success') {
-      try {
-        await recordCardPayment(pool, {
-          request,
-          userId: user.Id,
-          amount,
-          rrn: stored.Rrn,
-          stan: stored.Stan,
-          responseCode: stored.ResponseCode
-        });
-        paid = true;
-      } catch (error) {
-        posLog(`[kiosk-pos] approved payment was not recorded while reading status: ${error.stack || error.message}`);
-      }
-    }
-    const printFailed = stored.Outcome === 'success' && /چاپ/.test(stored.ErrorMessage || '');
-    return res.json({
-      outcome: stored.Outcome,
-      message: stored.Outcome === 'success'
+    const amount = Math.round(Number(current.Amount) || 0);
+    const printFailed = current.Outcome === 'success' && /چاپ/.test(current.ErrorMessage || '');
+    const body = {
+      outcome: current.Outcome,
+      message: current.Outcome === 'success'
         ? (printFailed ? 'پرداخت انجام شد اما رسید چاپ نشد.' : 'پرداخت با موفقیت انجام شد')
-        : (stored.ErrorMessage || 'پرداخت انجام نشد'),
-      responseCode: stored.ResponseCode || '',
-      rrn: stored.Rrn || null,
-      stan: stored.Stan || null,
-      terminalId: stored.TerminalId || null,
-      merchantId: stored.MerchantId || null,
-      pan: stored.PanMasked || null,
-      dateTime: stored.PosDateTime || null,
-      transactionId: stored.Id,
-      shouldInquiry: stored.Outcome === 'unknown',
-      shouldRetry: stored.Outcome === 'failed' || stored.Outcome === 'cancelled',
+        : (current.ErrorMessage || 'پرداخت انجام نشد'),
+      responseCode: current.ResponseCode || '',
+      rrn: current.Rrn || null,
+      stan: current.Stan || null,
+      terminalId: current.TerminalId || null,
+      merchantId: current.MerchantId || null,
+      pan: current.PanMasked || null,
+      dateTime: current.PosDateTime || null,
+      transactionId: current.Id,
+      shouldInquiry: current.Outcome === 'unknown',
+      shouldRetry: current.Outcome === 'failed' || current.Outcome === 'cancelled',
       printFailed,
-      paid,
+      paid: false,
       amount
-    });
+    };
+    if (current.Outcome === 'success') {
+      res.json(body);
+      recordCardPaymentOnce(pool, {
+        request,
+        userId: user.Id,
+        amount,
+        rrn: current.Rrn,
+        stan: current.Stan,
+        responseCode: current.ResponseCode
+      }).catch((error) => {
+        posLog(`[kiosk-pos] approved payment was not recorded while reading status: ${error.stack || error.message}`);
+      });
+      return;
+    }
+    return res.json(body);
   } catch (error) {
     posLog(`[kiosk-pos] status read failed: ${error.stack || error.message}`);
     if (res.headersSent) return;
@@ -946,7 +1005,7 @@ export async function inquiryKioskPos(req, res, next) {
     let paid = false;
     const amount = Math.round(Number(stored.Amount) || 0);
     if (result.outcome === 'success') {
-      await recordCardPayment(pool, {
+      await recordCardPaymentOnce(pool, {
         request,
         userId: user.Id,
         amount: amount > 0 ? amount : Math.round(Number(result.amount) || 0),
@@ -984,9 +1043,9 @@ export async function finalizeBridgePurchase(payload, result) {
       : (outcome === 'success' ? null : (result?.message || 'پرداخت انجام نشد')),
     deviceAccepted: Boolean(result?.deviceAccepted) || outcome === 'success',
   });
-  if (outcome === 'success') {
+    if (outcome === 'success') {
     const pool = await getPool();
-    await recordCardPayment(pool, {
+    recordCardPaymentOnce(pool, {
       request: {
         RequestID: payload.requestId,
         VehicleID: payload.vehicleId ?? null,
@@ -997,6 +1056,8 @@ export async function finalizeBridgePurchase(payload, result) {
       rrn: result?.rrn,
       stan: result?.stan,
       responseCode: result?.responseCode,
+    }).catch((error) => {
+      posLog(`[kiosk-pos] approved payment was not recorded: ${error.stack || error.message}`);
     });
   }
   posLog(`[kiosk-pos] bridge result request=${payload.requestId} outcome=${outcome} code=${result?.responseCode || '-'}`);

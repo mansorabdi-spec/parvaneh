@@ -184,17 +184,17 @@ async function main() {
   let announced = false;
   for (;;) {
     try {
-      if (Date.now() - lastBeat > 5000) {
-        await heartbeat();
-        lastBeat = Date.now();
-        if (!announced) {
-          announced = true;
-          console.log('سامانه پاسخ داد.');
-        }
-      }
       const { job } = await postJson('/api/pos-bridge/claim', { deviceNo: deviceNo() });
       if (!job) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (Date.now() - lastBeat > 5000) {
+          await heartbeat();
+          lastBeat = Date.now();
+          if (!announced) {
+            announced = true;
+            console.log('سامانه پاسخ داد.');
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
         continue;
       }
       let result;

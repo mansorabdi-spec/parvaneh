@@ -18,6 +18,94 @@ public static class BridgeOutput {
   }
 }
 "@
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class WindowsLogon {
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool LogonUser(string user, string domain, string password, int logonType, int provider, out IntPtr token);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr handle);
+  public static bool Check(string domain, string user, string password) {
+    IntPtr token;
+    if (LogonUser(user, domain, password, 3, 0, out token)) {
+      CloseHandle(token);
+      return true;
+    }
+    int error = Marshal.GetLastWin32Error();
+    if (error != 1385 && error != 1327) return false;
+    if (LogonUser(user, domain, password, 2, 0, out token)) {
+      CloseHandle(token);
+      return true;
+    }
+    return false;
+  }
+}
+"@
+
+$script:allowClose = $false
+$script:asking = $false
+$script:closeNow = $false
+
+function Test-CurrentWindowsPassword([string]$password) {
+  $name = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+  $parts = $name.Split('\', 2)
+  if ($parts.Length -eq 2) {
+    return [WindowsLogon]::Check($parts[0], $parts[1], $password)
+  }
+  return [WindowsLogon]::Check('.', $name, $password)
+}
+
+function Confirm-CloseWithWindowsPassword {
+  $dialog = New-Object System.Windows.Forms.Form
+  $dialog.Text = 'بستن برنامه'
+  $dialog.FormBorderStyle = 'FixedDialog'
+  $dialog.StartPosition = 'CenterParent'
+  $dialog.ClientSize = New-Object System.Drawing.Size(440, 168)
+  $dialog.MaximizeBox = $false
+  $dialog.MinimizeBox = $false
+  $dialog.ShowInTaskbar = $false
+  $dialog.TopMost = $true
+  $dialog.RightToLeft = 'Yes'
+  $dialog.RightToLeftLayout = $true
+  $dialog.Font = New-Object System.Drawing.Font('Tahoma', 10)
+
+  $label = New-Object System.Windows.Forms.Label
+  $label.Text = 'برای بستن برنامه، رمز ورود ویندوز همین کاربر را وارد کنید.'
+  $label.AutoSize = $false
+  $label.SetBounds(16, 16, 408, 48)
+
+  $passwordBox = New-Object System.Windows.Forms.TextBox
+  $passwordBox.UseSystemPasswordChar = $true
+  $passwordBox.SetBounds(16, 72, 408, 28)
+
+  $ok = New-Object System.Windows.Forms.Button
+  $ok.Text = 'تایید'
+  $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
+  $ok.SetBounds(214, 116, 96, 34)
+
+  $cancel = New-Object System.Windows.Forms.Button
+  $cancel.Text = 'انصراف'
+  $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+  $cancel.SetBounds(322, 116, 102, 34)
+
+  $dialog.Controls.AddRange(@($label, $passwordBox, $ok, $cancel))
+  $dialog.AcceptButton = $ok
+  $dialog.CancelButton = $cancel
+  $answer = $dialog.ShowDialog($form)
+  $password = $passwordBox.Text
+  $passwordBox.Text = ''
+  $dialog.Dispose()
+  if ($answer -ne [System.Windows.Forms.DialogResult]::OK) { return $false }
+  if (Test-CurrentWindowsPassword $password) { return $true }
+  [System.Windows.Forms.MessageBox]::Show(
+    'رمز ورود ویندوز نادرست است. برنامه باز می‌ماند.',
+    'بستن برنامه',
+    [System.Windows.Forms.MessageBoxButtons]::OK,
+    [System.Windows.Forms.MessageBoxIcon]::Warning
+  ) | Out-Null
+  return $false
+}
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -82,12 +170,32 @@ $timer.Add_Tick({
     $box.SelectionStart = $box.TextLength
     $box.ScrollToCaret()
   }
+  if ($script:closeNow) {
+    $script:closeNow = $false
+    $script:allowClose = $true
+    $form.Close()
+  }
 })
 $timer.Start()
 
 $form.Add_FormClosing({
-  $timer.Stop()
-  try { if ($node) { $node.Kill() } } catch {}
+  param($sender, $eventArgs)
+  if ($eventArgs.CloseReason -eq [System.Windows.Forms.CloseReason]::WindowsShutDown) {
+    $script:allowClose = $true
+  }
+  if ($script:allowClose) {
+    $timer.Stop()
+    try { if ($node -and -not $node.HasExited) { $node.Kill() } } catch {}
+    return
+  }
+  $eventArgs.Cancel = $true
+  if ($script:asking) { return }
+  $script:asking = $true
+  try {
+    if (Confirm-CloseWithWindowsPassword) { $script:closeNow = $true }
+  } finally {
+    $script:asking = $false
+  }
 })
 
 [void]$form.ShowDialog()

@@ -1,6 +1,7 @@
 import { getPool, sql } from '../lib/db.js';
 import { excludeCancelledLicenseSql } from '../lib/activeLicense.js';
 import { initializeWorkflow } from './workflow.controller.js';
+import { assertFacilitatedVehicleMutation } from '../lib/facilitatedIssue.js';
 
 // ---------------- Sequence Counter Helper -----------------
 /**
@@ -1778,6 +1779,23 @@ export async function upsertVehicle(req, res, next) {
       .input('ChassisNo', sql.NVarChar(50), v.chassisNo)
       .query(`SELECT TOP 1 * FROM Vehicles WHERE VIN=@VIN OR ChassisNo=@ChassisNo ORDER BY CASE WHEN VIN=@VIN THEN 0 ELSE 1 END`);
     const cur = existing.recordset[0];
+
+    try {
+      await assertFacilitatedVehicleMutation(pool, {
+        vin: v.vin,
+        vehicleId: cur?.VehicleID || null,
+        capacity: v.capacity,
+        activityCategoryId: v.activityCategoryId,
+        plateTypeId: v.plateTypeId,
+        plateSerial2: v.plate.p1_serial2,
+        plateThreeDigits: v.plate.p2_three,
+        plateLetter: v.plate.p3_letter,
+        plateRegion2: v.plate.p4_two
+      });
+    } catch (lockError) {
+      if (lockError.status) return res.status(lockError.status).json({ message: lockError.message });
+      throw lockError;
+    }
 
     if (!cur) {
       // Insert new
