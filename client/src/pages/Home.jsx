@@ -233,6 +233,42 @@ export default function Home() {
           </Link>
         </div>}
 
+        {token && <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+            gap: '16px',
+            marginBottom: '40px',
+            position: 'relative',
+            zIndex: 1,
+            pointerEvents: showNotice ? 'none' : 'auto'
+          }}
+        >
+          {[
+            { to: '/licenses/activity/facilitated-renewal', title: 'تمدید تسهیل‌شده پروانه فعالیت', border: '#c7d2fe' },
+            { to: '/licenses/employment/facilitated-renewal', title: 'تمدید تسهیل‌شده پروانه اشتغال', border: '#fecdd3' }
+          ].map(link => (
+            <Link key={link.to} to={link.to} style={{ textDecoration: 'none' }}>
+              <div
+                style={{
+                  background: 'white',
+                  padding: '20px 24px',
+                  borderRadius: '12px',
+                  color: '#1f2937',
+                  border: `1px solid ${link.border}`,
+                  boxShadow: '0 2px 4px rgba(0,0,0,0.06)',
+                  cursor: 'pointer'
+                }}
+              >
+                <h3 style={{ fontSize: '18px', margin: '0 0 8px' }}>{link.title}</h3>
+                <p style={{ fontSize: '14px', color: '#6b7280', margin: 0 }}>
+                  محاسبه و پرداخت مبلغ تمدید؛ تکمیل اطلاعات و مدارک بعد از پرداخت
+                </p>
+              </div>
+            </Link>
+          ))}
+        </div>}
+
         <div
           style={{
             background: '#f9fafb',

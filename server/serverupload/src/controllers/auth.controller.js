@@ -207,17 +207,50 @@ export async function login(req, res, next) {
   }
 }
 
-export function me(req, res) {
-  // Normalize JWT payload property names to match frontend expectations (uppercase)
-  const normalizedUser = {
-    Id: req.user?.id,
-    NationalCode: req.user?.nationalCode,
-    Role: req.user?.role,
-    Roles: req.user?.roles || [],
-    FirstName: req.user?.firstName,
-    LastName: req.user?.lastName
-  };
-  res.json({ user: normalizedUser });
+export async function me(req, res, next) {
+  try {
+    const pool = await getPool();
+    const result = await pool.request()
+      .input('Id', sql.Int, req.user?.id || 0)
+      .input('NationalCode', sql.NVarChar(10), String(req.user?.nationalCode || ''))
+      .query(`
+        SELECT TOP 1 Id, NationalCode, FirstName, LastName, FullName, Role
+        FROM Users
+        WHERE Id = @Id OR NationalCode = @NationalCode
+        ORDER BY CASE WHEN Id = @Id THEN 0 ELSE 1 END
+      `);
+    const user = result.recordset[0];
+    const userId = user?.Id || req.user?.id;
+    let roles = Array.isArray(req.user?.roles) ? req.user.roles : [];
+    if (userId) {
+      const rolesQuery = await pool.request().input('UserId', sql.Int, userId).query(`
+        SELECT DISTINCT r.Name AS RoleName
+        FROM (
+          SELECT @UserId AS UserId, (SELECT Role FROM Users WHERE Id=@UserId) AS RoleName
+          UNION ALL
+          SELECT ur.UserId, r.Name FROM UserRoles ur JOIN Roles r ON r.Id = ur.RoleId WHERE ur.UserId = @UserId
+        ) x
+        JOIN Roles r ON r.Name = x.RoleName
+      `);
+      const dbRoles = rolesQuery.recordset.map(r => r.RoleName).filter(Boolean);
+      if (dbRoles.length) roles = dbRoles;
+    }
+    const jwtRole = String(req.user?.role || '').trim();
+    const primaryRole = user?.Role || '';
+    const activeRole = (jwtRole && roles.includes(jwtRole)) ? jwtRole : (primaryRole || jwtRole);
+    const normalizedUser = {
+      Id: userId,
+      NationalCode: user?.NationalCode || req.user?.nationalCode,
+      Role: activeRole,
+      Roles: roles,
+      FirstName: user?.FirstName || req.user?.firstName || '',
+      LastName: user?.LastName || req.user?.lastName || '',
+      FullName: user?.FullName || ''
+    };
+    res.json({ user: normalizedUser });
+  } catch (error) {
+    next(error);
+  }
 }
 
 const changePasswordSchema = Joi.object({

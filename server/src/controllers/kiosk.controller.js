@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import { getPool, sql } from '../lib/db.js';
 import { ensureOnlinePaymentChannel } from '../lib/ensureOnlinePaymentChannel.js';
 import { initializeWorkflow } from './workflow.controller.js';
-import { markFacilitatedPaidAwaitingCompletion } from '../lib/facilitatedIssue.js';
+import { markFacilitatedPaidAwaitingCompletion, usesStoredRenewalAmount } from '../lib/facilitatedIssue.js';
 import { savePcPosSettings } from '../modules/pcpos/pcpos.config.js';
 import { confirmPairing, inquiry, paymentInProgress, releaseStalePurchase, startPairing, startPurchase } from '../modules/pcpos/pcpos.service.js';
 import { getLatestPurchaseByRequestId, getTransaction, insertTransaction, updateTransaction, waitForTransactionResult } from '../modules/pcpos/pcpos.store.js';
@@ -225,6 +225,15 @@ async function computePayableAmount(pool, row, trainingFee) {
             vatAmount: vat,
             payableAmount: base + vat,
             calculationMethod: 'stored_discount'
+        };
+    } else if (await usesStoredRenewalAmount(pool, row)) {
+        const vat = Math.round(final * 0.10);
+        return {
+            baseAmount: final,
+            trainingFee: 0,
+            vatAmount: vat,
+            payableAmount: final + vat,
+            calculationMethod: 'stored_renewal'
         };
     } else {
         // Scenario 3: No discount - calculate from tariff table

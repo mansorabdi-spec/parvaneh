@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { completionPathForDraft } from '../lib/facilitatedRenewal.js'
 import { safeLocalStorage } from '../lib/safeStorage.js'
 import ManualDateInput from '../components/ManualDateInput'
 
@@ -15,7 +16,7 @@ export default function IssueEmploymentLicense({ user }) {
   const [doneMessage, setDoneMessage] = useState('')
   
   // Step 1: Register Information (ثبت مشخصات)
-  const [nationalCode, setNationalCode] = useState((user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''))
+  const [nationalCode, setNationalCode] = useState(isEditMode ? '' : ((user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || '')))
   const [checkingInfo, setCheckingInfo] = useState(false)
   const [personFound, setPersonFound] = useState(false)
   const [personId, setPersonId] = useState(null)
@@ -26,7 +27,7 @@ export default function IssueEmploymentLicense({ user }) {
     firstName: '',
     lastName: '',
     fatherName: '',
-    nationalCode: (user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''),
+    nationalCode: isEditMode ? '' : ((user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || '')),
     idSerial: '',
     birthProvinceId: '',
     birthCityId: '',
@@ -147,6 +148,11 @@ export default function IssueEmploymentLicense({ user }) {
   const [sendingForReview, setSendingForReview] = useState(false)
   const [lkActivityCats, setLkActivityCats] = useState([])
   const [activityCategoryId, setActivityCategoryId] = useState('')
+  const [facilitatedProfile, setFacilitatedProfile] = useState({
+    firstName: user?.FirstName || user?.firstName || '',
+    lastName: user?.LastName || user?.lastName || '',
+    nationalCode: user?.nationalCode || user?.NationalCode || ''
+  })
 
   // Set default province and city after they're loaded
   useEffect(() => {
@@ -231,6 +237,30 @@ export default function IssueEmploymentLicense({ user }) {
     loadLookupData()
     loadProvinces()
   }, [])
+
+  useEffect(() => {
+    if (!facilitatedRequested) return
+    const loggedInNationalCode = String(user?.nationalCode || user?.NationalCode || '').trim()
+    if (loggedInNationalCode) setNationalCode(loggedInNationalCode)
+    api.get('/api/auth/me')
+      .then(({ data }) => {
+        const profile = data?.user || {}
+        const nationalCodeFromUsers = String(profile.NationalCode || profile.nationalCode || loggedInNationalCode).trim()
+        setFacilitatedProfile({
+          firstName: profile.FirstName || profile.firstName || '',
+          lastName: profile.LastName || profile.lastName || '',
+          nationalCode: nationalCodeFromUsers
+        })
+        if (nationalCodeFromUsers) setNationalCode(nationalCodeFromUsers)
+        setPersonal(prev => ({
+          ...prev,
+          firstName: profile.FirstName || profile.firstName || '',
+          lastName: profile.LastName || profile.lastName || '',
+          nationalCode: nationalCodeFromUsers
+        }))
+      })
+      .catch(() => {})
+  }, [facilitatedRequested, user])
 
   // Load request data when in edit mode
   useEffect(() => {
@@ -391,14 +421,22 @@ export default function IssueEmploymentLicense({ user }) {
     }
 
     try {
-      const response = await api.post('/api/vehicles/validate-plate', {
-        plateTypeId: plate.plateTypeId,
-        p1_serial2: plate.p1_serial2,
-        p2_three: plate.p2_three,
-        p3_letter: plate.p3_letter,
-        p4_two: plate.p4_two,
-        applicantNationalCode: nationalCode  // کد ملی متقاضی
-      })
+      const response = facilitatedRequested
+        ? await api.post('/api/issue/facilitated/employment/plate', {
+            plateTypeId: Number(plate.plateTypeId),
+            plateSerial2: plate.p1_serial2,
+            plateThreeDigits: plate.p2_three,
+            plateLetter: plate.p3_letter,
+            plateRegion2: plate.p4_two
+          })
+        : await api.post('/api/vehicles/validate-plate', {
+            plateTypeId: plate.plateTypeId,
+            p1_serial2: plate.p1_serial2,
+            p2_three: plate.p2_three,
+            p3_letter: plate.p3_letter,
+            p4_two: plate.p4_two,
+            applicantNationalCode: nationalCode  // کد ملی متقاضی
+          })
       
       setPlateValidationChecked(true)
       setPlateExistsInDb(response.data.exists)
@@ -565,6 +603,41 @@ export default function IssueEmploymentLicense({ user }) {
       return false
     }
     return true
+  }
+
+  const facilitatedPlateBody = () => ({
+    plateTypeId: Number(vehiclePlate.plateTypeId),
+    plateSerial2: vehiclePlate.p1_serial2,
+    plateThreeDigits: vehiclePlate.p2_three,
+    plateLetter: vehiclePlate.p3_letter,
+    plateRegion2: vehiclePlate.p4_two
+  })
+
+  const handleFacilitatedNext = async () => {
+    if (!vehiclePlate.plateTypeId || !vehiclePlate.p1_serial2 || !vehiclePlate.p2_three || !vehiclePlate.p3_letter || !vehiclePlate.p4_two) {
+      alert('نوع پلاک و هر چهار بخش پلاک را کامل کنید')
+      return
+    }
+    setIsNextLoading(true)
+    try {
+      const plateCheck = await api.post('/api/issue/facilitated/employment/plate', facilitatedPlateBody())
+      if (!plateCheck.data?.exists) {
+        setPlateValidationChecked(true)
+        setPlateExistsInDb(false)
+        alert('پلاک خودرو وارد شده در سیستم موجود نیست. لطفاً پلاک خودروی ثبت شده در سیستم را وارد کنید.')
+        return
+      }
+      setPlateValidationChecked(true)
+      setPlateExistsInDb(true)
+      if (plateCheck.data?.vehicle?.VehicleID) setValidatedVehicleId(plateCheck.data.vehicle.VehicleID)
+      const { data } = await api.post('/api/issue/facilitated/employment', facilitatedPlateBody())
+      setFinalTrackingNo(data.trackingNo)
+      navigate(`/payment?trackingNo=${encodeURIComponent(data.trackingNo)}`)
+    } catch (error) {
+      alert(error?.response?.data?.message || 'ثبت درخواست تسهیل‌شده انجام نشد')
+    } finally {
+      setIsNextLoading(false)
+    }
   }
 
   const next = async () => {
@@ -1601,7 +1674,13 @@ const loadExistingDocuments = async () => {
         }
       }
       
-      // Load personal info
+      const requestNationalCode = String(data.request?.nationalCode || data.person?.NationalCode || '').trim()
+      if (requestNationalCode) {
+        setNationalCode(requestNationalCode)
+        setPersonal(prev => ({ ...prev, nationalCode: requestNationalCode }))
+      }
+
+      // Load personal info of the case owner, never the logged-in operator
       if (data.person) {
         // Load PersonOtherInfo if available
         const otherInfo = data.personOtherInfo || {}
@@ -1690,9 +1769,24 @@ const loadExistingDocuments = async () => {
       
       try {
         const draftRes = await api.get(`/api/issue/facilitated/requests/${requestId}`)
+        const renewalPath = completionPathForDraft(draftRes.data)
+        if (renewalPath) {
+          navigate(renewalPath, { replace: true })
+          return
+        }
         if (draftRes.data?.isFacilitated) {
           setFacilitatedDraft(draftRes.data)
           if (draftRes.data.activityCategoryId) setActivityCategoryId(String(draftRes.data.activityCategoryId))
+          if (draftRes.data.nationalCode) {
+            setNationalCode(draftRes.data.nationalCode)
+            setPersonal(prev => ({
+              ...prev,
+              nationalCode: draftRes.data.nationalCode,
+              firstName: prev.firstName || draftRes.data.firstName || '',
+              lastName: prev.lastName || draftRes.data.lastName || ''
+            }))
+            setShowFullForm(true)
+          }
         }
       } catch {
         setFacilitatedDraft(null)
@@ -2606,10 +2700,122 @@ const renderStep2UploadDocuments = () => (
     )
   }
 
+  const facilitatedSimple = facilitatedRequested && !isEditMode
+
   return (
     <div className="issue-employment-license-container">
       <h1>{facilitatedRequested ? 'صدور تسهیل‌شده پروانه اشتغال' : 'صدور پروانه اشتغال'}</h1>
-      
+
+      {facilitatedSimple ? (
+        <div className="step-content">
+          <h3 className="step-title">مشخصات درخواست</h3>
+              <div className="box">
+                <div className="box-title">مشخصات متقاضی</div>
+                <div className="form-section-content">
+                  <div className="form-grid">
+                    <label>کد ملی</label>
+                    <input value={facilitatedProfile.nationalCode} disabled style={{ background: '#f3f4f6' }} />
+                    <label>نام</label>
+                    <input value={facilitatedProfile.firstName} disabled style={{ background: '#f3f4f6' }} />
+                    <label>نام خانوادگی</label>
+                    <input value={facilitatedProfile.lastName} disabled style={{ background: '#f3f4f6' }} />
+                  </div>
+                </div>
+              </div>
+              <div className="box">
+                <div className="box-title">پلاک خودرو</div>
+                <div className="form-section-content">
+                  <div className="form-grid">
+                    <label>نوع پلاک</label>
+                    <select
+                      value={vehiclePlate.plateTypeId}
+                      onChange={async (e) => {
+                        const newPlate = { ...vehiclePlate, plateTypeId: e.target.value }
+                        setVehiclePlate(newPlate)
+                        await checkPlateExists(newPlate)
+                      }}
+                      style={{ gridColumn: 'span 3' }}
+                    >
+                      <option value="">انتخاب کنید...</option>
+                      {lkPlateTypes.map(x => (<option key={x.Id || x.ID} value={(x.Id ?? x.ID)}>{x.Name || x.name}</option>))}
+                    </select>
+                    <label>پلاک</label>
+                    <div className="plate-wrapper" style={{ gridColumn: 'span 7' }}>
+                      <div className="plate" style={{ transform: 'scale(1.2)', transformOrigin: 'right center' }}>
+                        <div className="plate-right">
+                          <div className="iran">ایران</div>
+                          <input
+                            className="region"
+                            maxLength={2}
+                            value={vehiclePlate.p4_two}
+                            onChange={async (e) => {
+                              const newPlate = { ...vehiclePlate, p4_two: e.target.value.replace(/[^0-9]/g, '') }
+                              setVehiclePlate(newPlate)
+                              await checkPlateExists(newPlate)
+                            }}
+                          />
+                        </div>
+                        <div className="plate-center">
+                          <input
+                            className="plate-part three"
+                            maxLength={3}
+                            value={vehiclePlate.p2_three}
+                            onChange={async (e) => {
+                              const newPlate = { ...vehiclePlate, p2_three: e.target.value.replace(/[^0-9]/g, '') }
+                              setVehiclePlate(newPlate)
+                              await checkPlateExists(newPlate)
+                            }}
+                          />
+                          <select
+                            className="plate-part letter"
+                            value={vehiclePlate.p3_letter || ''}
+                            onChange={async (e) => {
+                              const newPlate = { ...vehiclePlate, p3_letter: e.target.value }
+                              setVehiclePlate(newPlate)
+                              await checkPlateExists(newPlate)
+                            }}
+                          >
+                            <option value="">—</option>
+                            {['الف','ب','پ','ت','ث','ج','چ','ح','خ','د','ذ','ر','ز','س','ش','ص','ض','ط','ظ','ع','غ','ف','ق','ک','گ','ل','م','ن','و','ه','ی'].map(l => (
+                              <option key={l} value={l}>{l}</option>
+                            ))}
+                          </select>
+                          <input
+                            className="plate-part serial2"
+                            maxLength={2}
+                            value={vehiclePlate.p1_serial2}
+                            onChange={async (e) => {
+                              const newPlate = { ...vehiclePlate, p1_serial2: e.target.value.replace(/[^0-9]/g, '') }
+                              setVehiclePlate(newPlate)
+                              await checkPlateExists(newPlate)
+                            }}
+                          />
+                        </div>
+                        <div className="plate-left">
+                          <div className="flag">I.R<br/>IRAN</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  {plateValidationChecked && (
+                    <div style={{ marginTop: 15, padding: 12, borderRadius: 8, background: plateExistsInDb ? '#f0fdf4' : '#fef3c7', border: `1px solid ${plateExistsInDb ? '#86efac' : '#fde047'}` }}>
+                      <span style={{ fontWeight: 600, color: plateExistsInDb ? '#15803d' : '#a16207' }}>
+                        {plateExistsInDb
+                          ? 'پلاک خودرو در سیستم موجود است'
+                          : 'پلاک خودرو در سیستم موجود نیست'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="wizard-navigation">
+                <button onClick={handleFacilitatedNext} className="btn-next" disabled={isNextLoading}>
+                  {isNextLoading ? '⏳ در حال پردازش...' : 'مرحله بعد'}
+                </button>
+              </div>
+        </div>
+      ) : (
+      <>
       {/* Wizard Steps */}
       <div className="wizard-steps">
         <div className={`wizard-step ${current === 0 ? 'active' : ''} ${current > 0 ? 'completed' : ''}`}>
@@ -2644,6 +2850,8 @@ const renderStep2UploadDocuments = () => (
           </button>
         )}
       </div>
+      </>
+      )}
 
       <style>{`
         .issue-employment-license-container {

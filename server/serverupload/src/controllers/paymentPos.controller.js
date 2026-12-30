@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import { getPool, sql } from '../lib/db.js';
 import { ensureOnlinePaymentChannel } from '../lib/ensureOnlinePaymentChannel.js';
 import { initializeWorkflow } from './workflow.controller.js';
-import { markFacilitatedPaidAwaitingCompletion } from '../lib/facilitatedIssue.js';
+import { markFacilitatedPaidAwaitingCompletion, usesStoredRenewalAmount } from '../lib/facilitatedIssue.js';
 import { inquiry, paymentInProgress, releaseStalePurchase, startPurchase } from '../modules/pcpos/pcpos.service.js';
 import { getLatestPurchaseByRequestId, getTransaction, insertTransaction, updateTransaction } from '../modules/pcpos/pcpos.store.js';
 import {
@@ -119,7 +119,7 @@ async function computePayableAmount(pool, row, trainingFee) {
     const subtotal = original + training;
     return subtotal + Math.round(subtotal * 0.10);
   }
-  if (hasDiscount) return final + Math.round(final * 0.10);
+  if (hasDiscount || await usesStoredRenewalAmount(pool, row)) return final + Math.round(final * 0.10);
 
   const capacity = await getVehicleCapacity(pool, row.RequestID);
   if (capacity == null) return original + Math.round(original * 0.10);

@@ -387,7 +387,9 @@ export default function AdminAllRequests() {
       'InProgress': { label: 'در حال بررسی', color: '#3b82f6' },
       'Approved': { label: 'تایید شده', color: '#10b981' },
       'Rejected': { label: 'رد شده', color: '#ef4444' },
-      'Cancelled': { label: 'ابطال شده', color: '#64748b' }
+      'Cancelled': { label: 'ابطال شده', color: '#64748b' },
+      'AwaitingPayment': { label: 'در انتظار پرداخت', color: '#8b5cf6' },
+      'PaidAwaitingCompletion': { label: 'در انتظار تکمیل', color: '#0ea5e9' }
     }
     const s = statusMap[status] || { label: status, color: '#6b7280' }
     return (
@@ -632,6 +634,7 @@ export default function AdminAllRequests() {
             <option value="Approved">تایید شده</option>
             <option value="Rejected">رد شده</option>
             <option value="AwaitingPayment">در انتظار پرداخت</option>
+            <option value="PaidAwaitingCompletion">در انتظار تکمیل</option>
             <option value="Completed">تکمیل شده</option>
             <option value="Cancelled">لغو شده</option>
             <option value="Suspended">معلق</option>

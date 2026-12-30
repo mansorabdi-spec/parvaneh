@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { loadRenewalForCompletion, submitRenewalForReview } from '../lib/facilitatedRenewal.js'
 import { safeLocalStorage } from '../lib/safeStorage.js'
 import ManualDateInput from '../components/ManualDateInput'
 
-export default function RenewEmploymentLicense({ user }) {
+export default function RenewEmploymentLicense({ user, facilitatedCompletion = false }) {
   const navigate = useNavigate()
   const { requestId } = useParams()
   
@@ -16,7 +17,8 @@ export default function RenewEmploymentLicense({ user }) {
   const [doneMessage, setDoneMessage] = useState('')
   
   // Step 1: Register Information (ثبت مشخصات)
-  const [nationalCode, setNationalCode] = useState((user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''))
+  const [completionError, setCompletionError] = useState('')
+  const [nationalCode, setNationalCode] = useState((facilitatedCompletion || user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''))
   const [checkingInfo, setCheckingInfo] = useState(false)
   const [personFound, setPersonFound] = useState(false)
   const [personId, setPersonId] = useState(null)
@@ -27,7 +29,7 @@ export default function RenewEmploymentLicense({ user }) {
     firstName: '',
     lastName: '',
     fatherName: '',
-    nationalCode: (user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''),
+    nationalCode: (facilitatedCompletion || user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''),
     idSerial: '',
     birthProvinceId: '',
     birthCityId: '',
@@ -704,7 +706,7 @@ export default function RenewEmploymentLicense({ user }) {
         if (newDocuments.length === 0) {
           // No new documents to save, but required ones are already uploaded - proceed
           console.log('ℹ️ No new documents to save, proceeding...')
-          setCurrent(current + 1)
+          setCurrent(facilitatedCompletion ? 3 : current + 1)
           setIsNextLoading(false)
           return
         }
@@ -767,14 +769,16 @@ export default function RenewEmploymentLicense({ user }) {
       console.log('✅ All required discount documents are uploaded')
     }
     
-    if (current < 3) setCurrent(current + 1)
+    if (facilitatedCompletion && current === 1) setCurrent(3)
+    else if (current < 3) setCurrent(current + 1)
     } finally {
       setIsNextLoading(false)
     }
   }
 
   const prev = () => {
-    if (current > 0) setCurrent(current - 1)
+    if (facilitatedCompletion && current === 3) setCurrent(1)
+    else if (current > 0) setCurrent(current - 1)
   }
 
   // Load request data for edit mode
@@ -782,12 +786,14 @@ export default function RenewEmploymentLicense({ user }) {
     try {
       console.log('✏️ Edit mode - Loading request for edit:', reqId)
       
+      const draft = facilitatedCompletion ? await loadRenewalForCompletion(reqId) : null
       // First, get the request to find the national code
       const { data: requestData } = await api.get(`/api/workflow/requests/${reqId}`)
       console.log('📦 Request data:', requestData)
       
       const applicantCode = String(
-        requestData.person?.NationalCode
+        draft?.nationalCode
+        || requestData.person?.NationalCode
         || requestData.request?.nationalCode
         || requestData.NationalCode
         || ''
@@ -815,6 +821,10 @@ export default function RenewEmploymentLicense({ user }) {
       console.log('✅ Person data loaded successfully')
     } catch (error) {
       console.error('❌ Error loading request for edit:', error)
+      if (facilitatedCompletion) {
+        setCompletionError(error?.response?.data?.message || error.message || 'خطا در بارگذاری اطلاعات پرونده')
+        return
+      }
       alert('خطا در بارگذاری اطلاعات پرونده: ' + (error?.response?.data?.message || error.message))
     }
   }
@@ -856,7 +866,27 @@ export default function RenewEmploymentLicense({ user }) {
     }
   }
 
+  const handleSubmitForReview = async () => {
+    if (isSubmitting) return
+    if (finalDesc.length > 2000) {
+      alert('توضیحات نباید بیشتر از 2000 کاراکتر باشد')
+      return
+    }
+    setIsSubmitting(true)
+    try {
+      alert(await submitRenewalForReview(editRequestId, finalDesc))
+      navigate('/workflow/inbox')
+    } catch (error) {
+      alert(error?.response?.data?.message || 'ارسال پرونده انجام نشد')
+      setIsSubmitting(false)
+    }
+  }
+
   const handleFinalSubmit = async () => {
+    if (facilitatedCompletion) {
+      await handleSubmitForReview()
+      return
+    }
     if (!nationalCode) {
       alert('کد ملی یافت نشد')
       return
@@ -949,7 +979,7 @@ export default function RenewEmploymentLicense({ user }) {
           />
           <button
             onClick={handleCheckExistingInfo}
-            disabled={checkingInfo || nationalCode.length !== 10}
+            disabled={facilitatedCompletion || checkingInfo || nationalCode.length !== 10}
             className="btn-check"
           >
             {checkingInfo ? 'در حال بررسی...' : 'بررسی وجود اطلاعات'}
@@ -1873,7 +1903,9 @@ export default function RenewEmploymentLicense({ user }) {
           className="btn-primary"
           style={{ padding: '12px 32px', fontSize: '16px' }}
         >
-          {isSubmitting ? 'در حال ثبت...' : 'ثبت نهایی درخواست'}
+          {facilitatedCompletion
+            ? (isSubmitting ? 'در حال ارسال...' : 'ارسال جهت بررسی')
+            : (isSubmitting ? 'در حال ثبت...' : 'ثبت نهایی درخواست')}
         </button>
       </div>
 
@@ -1947,9 +1979,23 @@ export default function RenewEmploymentLicense({ user }) {
     }
   }
 
+  if (completionError) {
+    return (
+      <div className="card" dir="rtl">
+        <p role="alert">{completionError}</p>
+        <button type="button" onClick={() => navigate('/')}>بازگشت به صفحه اصلی</button>
+      </div>
+    )
+  }
+
   return (
     <div className="issue-employment-license-container">
-      <h1>تمدید پروانه اشتغال به کار</h1>
+      <h1>{facilitatedCompletion ? 'تکمیل پرونده تمدید تسهیل‌شده پروانه اشتغال' : 'تمدید پروانه اشتغال به کار'}</h1>
+      {facilitatedCompletion && (
+        <div style={{ padding: '12px', background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: '8px', fontSize: '14px' }}>
+          پرداخت پروانه {editModeTrackingNo} ثبت شده است. اطلاعات و مدارک را تکمیل کنید و در مرحله آخر پرونده را جهت بررسی ارسال کنید.
+        </div>
+      )}
       
       {/* Wizard Steps */}
       <div className="wizard-steps">
@@ -1961,12 +2007,14 @@ export default function RenewEmploymentLicense({ user }) {
           <span className="step-number">2</span>
           <span className="step-label">بارگذاری مستندات</span>
         </div>
+        {!facilitatedCompletion && (
         <div className={`wizard-step ${current === 2 ? 'active' : ''} ${current > 2 ? 'completed' : ''}`}>
           <span className="step-number">3</span>
           <span className="step-label">پیوست تخفیفات</span>
         </div>
+        )}
         <div className={`wizard-step ${current === 3 ? 'active' : ''}`}>
-          <span className="step-number">4</span>
+          <span className="step-number">{facilitatedCompletion ? 3 : 4}</span>
           <span className="step-label">تکمیل عملیات</span>
         </div>
       </div>

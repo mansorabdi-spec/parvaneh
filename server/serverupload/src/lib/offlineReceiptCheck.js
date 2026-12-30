@@ -2,7 +2,9 @@ import { getPool, sql } from './db.js';
 import { logLicenseHistory } from '../utils/licenseHistoryLogger.js';
 import { logLicenseRenewal } from '../utils/licenseRenewalLogger.js';
 import { addOneYearShamsi, getCurrentShamsiDate } from '../utils/shamsiDateUtils.js';
-import { compareReceipt, receiptCheckNote } from './receiptMatch.js';
+import { assessReceiptFailure, compareReceipt, receiptCheckNote } from './receiptMatch.js';
+import { formatReceiptImageInfo, readReceiptImageInfo } from './receiptImageInfo.js';
+import { recordNonPosReceiptCheck } from './nonPosReceiptSample.js';
 import { enqueueOcr, ocrServiceReady } from './ocrBridge.js';
 
 const AUTO_RECEIPT_KEY = 'auto_nonpos_receipt_approval';
@@ -369,7 +371,7 @@ export async function verifyOfflineReceipt(requestId) {
   const paymentResult = await pool.request()
     .input('RequestID', sql.BigInt, requestId)
     .query(`
-      SELECT TOP 1 Amount, PayDate, ReceiptNo, PayType,
+      SELECT TOP 1 Id, Amount, PayDate, ReceiptNo, PayType, TrackingNo,
              AttachmentBinary, AttachmentFileName, AttachmentContentType
       FROM OfflinePayment
       WHERE RequestID = @RequestID
@@ -394,21 +396,70 @@ export async function verifyOfflineReceipt(requestId) {
     if (stillPending) {
       await addHistory(pool, requestId, stillPending, 'بررسی خودکار فیش انجام نشد چون سرویس خواندن تصویر در دسترس نبود. پرونده نزد کارشناس مالی ماند.');
     }
+    await recordNonPosReceiptCheck(pool, {
+      paymentId: payment.Id,
+      requestId,
+      trackingNo: payment.TrackingNo,
+      buffer: payment.AttachmentBinary,
+      fileName: payment.AttachmentFileName,
+      contentType: payment.AttachmentContentType,
+      amount: payment.Amount,
+      receiptNo: payment.ReceiptNo,
+      payDate: payment.PayDate,
+      checkStatus: 'ServiceUnavailable',
+      conclusion: 'سرویس خواندن تصویر در دسترس نبود و استخراج انجام نشد.',
+      autoApproved: false
+    });
     return;
   }
   if (!health.ready) {
     console.log(`موتور تشخیص متن هنوز بارگذاری نشده (${JSON.stringify(health.body)}). عکس برای بارگذاری و خواندن فرستاده می‌شود.`);
   }
 
+  const imageInfo = readReceiptImageInfo(payment.AttachmentBinary);
+  const sampleBase = {
+    paymentId: payment.Id,
+    requestId,
+    trackingNo: payment.TrackingNo,
+    buffer: payment.AttachmentBinary,
+    fileName: payment.AttachmentFileName,
+    contentType: payment.AttachmentContentType,
+    amount: payment.Amount,
+    receiptNo: payment.ReceiptNo,
+    payDate: payment.PayDate
+  };
   let text;
   try {
     text = await readReceiptText(payment);
   } catch (error) {
     console.error(`خواندن فیش پرونده ${requestId} ناموفق بود:`, error.cause || error.message);
     const stillPending = await pendingFinancialStep(pool, requestId);
+    const minSide = imageInfo.width && imageInfo.height
+      ? Math.min(imageInfo.width, imageInfo.height)
+      : 0;
+    const qualitySuspect = (minSide > 0 && minSide < 500) || (imageInfo.bytes > 0 && imageInfo.bytes < 25 * 1024);
+    const conclusion = qualitySuspect
+      ? 'جمع‌بندی علت: احتمال زیاد کیفیت تصویر پایین است.'
+      : 'جمع‌بندی علت: تصویر خوانده نشد. علت می‌تواند کیفیت تصویر یا خطای سرویس خواندن متن باشد.';
     if (stillPending) {
-      await addHistory(pool, requestId, stillPending, 'بررسی خودکار فیش انجام نشد چون تصویر خوانده نشد. پرونده نزد کارشناس مالی ماند.');
+      await addHistory(
+        pool,
+        requestId,
+        stillPending,
+        [
+          'بررسی خودکار فیش انجام نشد چون تصویر خوانده نشد. پرونده نزد کارشناس مالی ماند.',
+          'مشخصات تصویر:',
+          formatReceiptImageInfo(imageInfo),
+          conclusion
+        ].join('\n')
+      );
     }
+    await recordNonPosReceiptCheck(pool, {
+      ...sampleBase,
+      checkStatus: 'OcrFailed',
+      conclusion,
+      autoApproved: false
+    });
     return;
   }
 
@@ -417,16 +468,51 @@ export async function verifyOfflineReceipt(requestId) {
     receiptNo: payment.ReceiptNo,
     payDate: payment.PayDate
   });
+  const note = receiptCheckNote({ ...result, ocrText: text, imageInfo }, {
+    amount: payment.Amount,
+    receiptNo: payment.ReceiptNo,
+    payDate: payment.PayDate
+  });
   console.log(`بررسی فیش پرونده ${requestId}: مبلغ=${result.amountOk} رسید=${result.receiptOk} تاریخ=${result.dateOk}`);
 
   if (!result.matched) {
     const stillPending = await pendingFinancialStep(pool, requestId);
-    if (stillPending) await addHistory(pool, requestId, stillPending, receiptCheckNote(result));
+    if (stillPending) await addHistory(pool, requestId, stillPending, note);
+    await recordNonPosReceiptCheck(pool, {
+      ...sampleBase,
+      checkStatus: 'Extracted',
+      ocrText: text,
+      extractedAmounts: result.extracted?.amounts,
+      extractedReceiptNos: result.extracted?.receiptNos,
+      extractedPayDates: result.extracted?.payDates,
+      amountMatched: result.amountOk,
+      receiptMatched: result.receiptOk,
+      dateMatched: result.dateOk,
+      autoApproved: false,
+      conclusion: assessReceiptFailure(result, {
+        amount: payment.Amount,
+        receiptNo: payment.ReceiptNo,
+        payDate: payment.PayDate
+      }, imageInfo)
+    });
     return;
   }
 
-  const approval = await approveFinancialStep(pool, requestId, receiptCheckNote(result));
+  const approval = await approveFinancialStep(pool, requestId, note);
+  await recordNonPosReceiptCheck(pool, {
+    ...sampleBase,
+    checkStatus: 'Extracted',
+    ocrText: text,
+    extractedAmounts: result.extracted?.amounts,
+    extractedReceiptNos: result.extracted?.receiptNos,
+    extractedPayDates: result.extracted?.payDates,
+    amountMatched: true,
+    receiptMatched: true,
+    dateMatched: true,
+    autoApproved: Boolean(approval.approved),
+    conclusion: 'مبلغ، شماره رسید و تاریخ پرداخت از تصویر استخراج و با مقادیر ثبت‌شده یکسان بود.'
+  });
   if (approval.approved && approval.requestStatus === 'Approved') {
-    await recordFinalLicense(pool, requestId, approval.step, receiptCheckNote(result));
+    await recordFinalLicense(pool, requestId, approval.step, note);
   }
 }

@@ -36,8 +36,9 @@ export function checkPermission(permissionKey, requireEdit = false) {
     
     if (!userRole) return false;
 
-    // Admin always has full access
-    if (userRole === 'Admin') return true;
+    // Admin and superadmin always have full operational access
+    const normalizedRole = String(userRole).trim().toLowerCase();
+    if (normalizedRole === 'admin' || normalizedRole === 'superadmin') return true;
 
     // Check if we have permissions loaded for this role
     if (permissionsCache && currentUserRole === userRole) {

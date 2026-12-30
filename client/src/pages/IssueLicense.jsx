@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { completionPathForDraft } from '../lib/facilitatedRenewal.js'
 import ManualDateInput from '../components/ManualDateInput'
 
 export default function IssueLicense({ user, editRequestId: editRequestIdProp }) {
@@ -9,6 +10,9 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
   // Use prop if provided, otherwise read from URL params
   const editRequestId = editRequestIdProp || searchParams.get('edit')
   const facilitatedRequested = searchParams.get('facilitated') === '1' && !editRequestId
+  const loggedInNationalCode = editRequestId
+    ? ''
+    : ((user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''))
   const [current, setCurrent] = useState(0)
   const [doneMessage, setDoneMessage] = useState('')
   const [isEditMode, setIsEditMode] = useState(false)
@@ -20,7 +24,7 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
     firstName: '',
     lastName: '',
     fatherName: '',
-    nationalCode: (user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''),
+    nationalCode: loggedInNationalCode,
     idSerial: '',
     birthProvinceId: '',
     birthCityId: '',
@@ -72,7 +76,7 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
   // Start step
   const [start, setStart] = useState({
     nationality: 'ایران',
-    nationalCode: (user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''),
+    nationalCode: loggedInNationalCode,
     vin: '',
     consent: true
   })
@@ -256,15 +260,19 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
       const licenseTypeIdValue = data.request?.licenseTypeId ?? data.LicenseTypeId
       const licenseTypeName = data.request?.licenseTypeName || data.LicenseTypeName || ''
       const companyNationalId = String(data.request?.companyNationalId || data.company?.NationalId || '').trim()
+      const requestNationalCode = String(data.request?.nationalCode || data.person?.NationalCode || '').trim()
       const isLegalOwnership = Number(licenseTypeIdValue) === 137
         || String(licenseTypeName).includes('حقوقی')
         || !!companyNationalId
       setOwnershipType(isLegalOwnership ? 'حقوقی' : 'حقیقی')
       if (isLegalOwnership && companyNationalId) {
         setStart(s => ({ ...s, nationalCode: companyNationalId }))
+      } else if (requestNationalCode) {
+        setStart(s => ({ ...s, nationalCode: requestNationalCode }))
+        setPersonal(p => ({ ...p, nationalCode: requestNationalCode }))
       }
       
-      // Load personal info
+      // Load personal info of the case owner, never the logged-in operator
       if (data.person) {
         const personalData = {
           firstName: data.person.FirstName || '',
@@ -476,6 +484,11 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
       
       try {
         const draftRes = await api.get(`/api/issue/facilitated/requests/${reqId}`)
+        const renewalPath = completionPathForDraft(draftRes.data)
+        if (renewalPath) {
+          navigate(renewalPath, { replace: true })
+          return
+        }
         if (draftRes.data?.isFacilitated) {
           setFacilitatedDraft(draftRes.data)
           setVehicle(v => ({
@@ -491,12 +504,23 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
               p4_two: v.plate?.p4_two || draftRes.data.plateRegion2 || ''
             }
           }))
+          const draftNationalCode = draftRes.data.ownershipType === 'حقوقی'
+            ? (draftRes.data.companyNationalId || '')
+            : (draftRes.data.nationalCode || '')
           setStart(s => ({
             ...s,
-            vin: s.vin || draftRes.data.vin || '',
-            nationalCode: s.nationalCode || draftRes.data.nationalCode || draftRes.data.companyNationalId || ''
+            vin: draftRes.data.vin || s.vin || '',
+            nationalCode: draftNationalCode || s.nationalCode || ''
           }))
           if (draftRes.data.ownershipType) setOwnershipType(draftRes.data.ownershipType)
+          if (draftRes.data.ownershipType !== 'حقوقی' && draftRes.data.nationalCode) {
+            setPersonal(p => ({
+              ...p,
+              nationalCode: draftRes.data.nationalCode,
+              firstName: p.firstName || draftRes.data.firstName || '',
+              lastName: p.lastName || draftRes.data.lastName || ''
+            }))
+          }
         }
       } catch {
         setFacilitatedDraft(null)
@@ -1976,7 +2000,7 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
                 <label>نام پدر</label>
                 <input value={personal.fatherName} onChange={e => setPersonal(p => ({ ...p, fatherName: e.target.value }))} placeholder="" />
                 <label>کد ملی</label>
-                <input value={personal.nationalCode || ((user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''))} onChange={e => setPersonal(p => ({ ...p, nationalCode: e.target.value.replace(/[^0-9]/g,'') }))} placeholder="" />
+                <input value={personal.nationalCode || (editRequestId ? '' : ((user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || '')))} onChange={e => setPersonal(p => ({ ...p, nationalCode: e.target.value.replace(/[^0-9]/g,'') }))} placeholder="" />
 
                 <label> شماره شناسنامه</label>
                 <input value={personal.idSerial} onChange={e => setPersonal(p => ({ ...p, idSerial: e.target.value }))} placeholder="" />
@@ -2844,7 +2868,7 @@ export default function IssueLicense({ user, editRequestId: editRequestIdProp })
           <strong>⚠️ توجه:</strong> شما در حال ویرایش یک درخواست موجود هستید. تغییرات شما پس از ثبت نهایی اعمال خواهد شد.
           {needsReviewSubmit && (
             <div style={{ marginTop: 12 }}>
-              ظرفیت و رسته فعالیت به خاطر شماره پیگیری و مبلغ قفل است. ذخیرهٔ معمولی وضعیت پرونده را عوض نمی‌کند. برای خروج از «پرداخت‌شده، در انتظار تکمیل» دکمه زیر را بزنید.
+              ظرفیت و رسته فعالیت به خاطر شماره پیگیری و مبلغ قفل است. ذخیرهٔ معمولی وضعیت پرونده را عوض نمی‌کند. برای خروج از «در انتظار تکمیل» دکمه زیر را بزنید.
               <div>
                 <button
                   type="button"

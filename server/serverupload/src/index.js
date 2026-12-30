@@ -12,8 +12,10 @@ import { ensureAutoReceiptApprovalReportPage } from './lib/autoReceiptApprovalRe
 import { ensureApplicantLicensePages } from './lib/ensureApplicantLicensePages.js';
 import { ensureSiteSettingsPage } from './lib/ensureSiteSettingsPage.js';
 import { ensureSuperadminPrintLicense } from './lib/ensureSuperadminPrintLicense.js';
+import { ensureSuperadminRolePermissions } from './lib/ensureSuperadminRolePermissions.js';
 import { ensureOnlinePaymentChannel } from './lib/ensureOnlinePaymentChannel.js';
 import { ensureOfflinePayType } from './lib/ensureOfflinePayType.js';
+import { ensureNonPosReceiptSampleTable } from './lib/nonPosReceiptSample.js';
 import { ensureFacilitatedSchema } from './lib/facilitatedIssue.js';
 import { renameDeputyAdminRole } from './lib/renameSuperadminRole.js';
 import { dbErrorHandler } from './middleware/dbErrorHandler.js';
@@ -142,6 +144,12 @@ const server = app.listen(port, async () => {
     }
     try {
       const pool = await getPool();
+      await ensureSuperadminRolePermissions(pool);
+    } catch (superadminPermError) {
+      console.error('✗ Failed to ensure superadmin role permissions:', superadminPermError.message);
+    }
+    try {
+      const pool = await getPool();
       await ensureOnlinePaymentChannel(pool);
     } catch (paymentChannelError) {
       console.error('✗ Failed to ensure online payment channel:', paymentChannelError.message);
@@ -151,6 +159,12 @@ const server = app.listen(port, async () => {
       await ensureOfflinePayType(pool);
     } catch (offlinePayTypeError) {
       console.error('✗ Failed to ensure offline payment type:', offlinePayTypeError.message);
+    }
+    try {
+      const pool = await getPool();
+      await ensureNonPosReceiptSampleTable(pool);
+    } catch (sampleError) {
+      console.error('✗ Failed to ensure non-POS receipt sample table:', sampleError.message);
     }
     try {
       const pool = await getPool();

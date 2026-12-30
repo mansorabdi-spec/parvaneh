@@ -1,5 +1,17 @@
 import { sql } from './db.js';
 import { gregorianToShamsi, shamsiToGregorian } from '../utils/shamsiDateUtils.js';
+import { ensureOfflinePayType } from './ensureOfflinePayType.js';
+import { ensureOnlinePaymentChannel } from './ensureOnlinePaymentChannel.js';
+
+/*
+ * انواع پرداخت سامانه برای گزارش جامع:
+ * 1- آنلاین / درگاه اینترنتی: OnlinePayment با PaymentChannel=Internet و ViaKiosk=0
+ * 2- پوز سنتی: OfflinePayment با PayType=پوز و آپلود تصویر رسید
+ * 3- غیر از پوز: OfflinePayment با PayType=غیر از پوز مثل ساتنا یا پایا
+ * 4- Pc Pos کیوسک: OnlinePayment با PaymentChannel=Pos و ViaKiosk=1
+ * 5- Pc Pos غیرکیوسک: OnlinePayment با PaymentChannel=Pos و ViaKiosk=0
+ * اگر پرداخت موفق OnlinePayment باشد همان اولویت دارد؛ وگرنه آخرین OfflinePayment.
+ */
 
 const STATUS_LABELS = {
   Approved: 'تایید شده',
@@ -7,6 +19,7 @@ const STATUS_LABELS = {
   Pending: 'در انتظار',
   InProgress: 'در جریان',
   AwaitingPayment: 'در انتظار پرداخت',
+  PaidAwaitingCompletion: 'در انتظار تکمیل',
   FixDeficiency: 'رفع نقص',
   Cancelled: 'ابطال شده',
   Revoked: 'لغو شده',
@@ -27,6 +40,7 @@ const REQUEST_STATUS_SQL = `CASE vr.Status
   WHEN N'Pending' THEN N'در انتظار'
   WHEN N'InProgress' THEN N'در جریان'
   WHEN N'AwaitingPayment' THEN N'در انتظار پرداخت'
+  WHEN N'PaidAwaitingCompletion' THEN N'در انتظار تکمیل'
   WHEN N'FixDeficiency' THEN N'رفع نقص'
   WHEN N'Cancelled' THEN N'ابطال شده'
   WHEN N'Revoked' THEN N'لغو شده'
@@ -139,6 +153,20 @@ export const REPORT_FIELDS = [
       WHEN payOnline.Amount IS NOT NULL OR payOffline.Amount IS NOT NULL THEN N'پرداخت شده'
       ELSE N'پرداخت نشده'
     END` },
+  { key: 'paymentType', label: 'نوع پرداخت', group: 'payment', defaultSelected: true, sql: `CASE
+      WHEN payOnline.Amount IS NOT NULL
+           AND LTRIM(RTRIM(ISNULL(payOnline.PaymentChannel, N''))) = N'Pos'
+           AND ISNULL(payOnline.ViaKiosk, 0) = 1
+        THEN N'Pc Pos کیوسک'
+      WHEN payOnline.Amount IS NOT NULL
+           AND LTRIM(RTRIM(ISNULL(payOnline.PaymentChannel, N''))) = N'Pos'
+        THEN N'Pc Pos'
+      WHEN payOnline.Amount IS NOT NULL THEN N'آنلاین'
+      WHEN LTRIM(RTRIM(ISNULL(payOffline.PayType, N''))) = N'پوز' THEN N'پوز'
+      WHEN LTRIM(RTRIM(ISNULL(payOffline.PayType, N''))) = N'غیر از پوز' THEN N'غیر از پوز'
+      WHEN payOffline.Amount IS NOT NULL THEN N'آفلاین'
+      ELSE NULL
+    END` },
   { key: 'paidAmount', label: 'مبلغ پرداخت‌شده', group: 'payment', sql: 'COALESCE(payOnline.Amount, payOffline.Amount)', type: 'money' },
   { key: 'receiptNo', label: 'شماره رسید', group: 'payment', defaultSelected: true, sql: `CASE
       WHEN payOnline.Amount IS NOT NULL THEN NULLIF(LTRIM(RTRIM(COALESCE(payOnline.GatewayRef, payOnline.GatewayAuthority))), N'')
@@ -240,14 +268,14 @@ const FROM_SQL = `
     ORDER BY cc.IsActive DESC, cc.ContactID DESC
   ) ccp
   OUTER APPLY (
-    SELECT TOP 1 op.Amount, op.GatewayRef, op.GatewayAuthority, op.PaidAt
+    SELECT TOP 1 op.Amount, op.GatewayRef, op.GatewayAuthority, op.PaidAt, op.PaymentChannel, op.ViaKiosk
     FROM OnlinePayment op
     WHERE op.RequestID = vr.RequestID
       AND (op.PayedBit = 1 OR op.Status = N'Successful')
     ORDER BY op.Id DESC
   ) payOnline
   OUTER APPLY (
-    SELECT TOP 1 ofp.Amount, ofp.ReceiptNo, ofp.PayDate, ofp.BankName, ofp.BranchName
+    SELECT TOP 1 ofp.Amount, ofp.ReceiptNo, ofp.PayDate, ofp.BankName, ofp.BranchName, ofp.PayType
     FROM OfflinePayment ofp
     WHERE ofp.RequestID = vr.RequestID
     ORDER BY ofp.Id DESC
@@ -359,6 +387,7 @@ function bindFilters(request, filters = {}) {
   const licenseTypeId = Number(filters.licenseTypeId);
   const operationTypeId = Number(filters.operationTypeId);
   const status = String(filters.status || '').trim().slice(0, 50);
+  const paymentType = String(filters.paymentType || '').trim().slice(0, 30);
   const search = String(filters.search || '').trim().slice(0, 100).replace(/[%_[\]]/g, '');
 
   if (licenseTypeId) {
@@ -372,6 +401,45 @@ function bindFilters(request, filters = {}) {
   if (status) {
     request.input('Status', sql.NVarChar(50), status);
     where.push('vr.Status = @Status');
+  }
+  const successfulOnlineSql = `EXISTS (
+      SELECT 1
+      FROM OnlinePayment opPay
+      WHERE opPay.RequestID = vr.RequestID
+        AND (opPay.PayedBit = 1 OR opPay.Status = N'Successful')
+    )`;
+  const latestSuccessfulOnlineSql = (condition) => `vr.RequestID IN (
+      SELECT opPay.RequestID
+      FROM OnlinePayment opPay
+      INNER JOIN (
+        SELECT RequestID, MAX(Id) AS MaxId
+        FROM OnlinePayment
+        WHERE RequestID IS NOT NULL
+          AND (PayedBit = 1 OR Status = N'Successful')
+        GROUP BY RequestID
+      ) latestOnline ON latestOnline.MaxId = opPay.Id
+      WHERE ${condition}
+    )`;
+  const latestOfflinePayTypeSql = `vr.RequestID IN (
+      SELECT ofpPay.RequestID
+      FROM OfflinePayment ofpPay
+      INNER JOIN (
+        SELECT RequestID, MAX(Id) AS MaxId
+        FROM OfflinePayment
+        WHERE RequestID IS NOT NULL
+        GROUP BY RequestID
+      ) latestPay ON latestPay.MaxId = ofpPay.Id
+      WHERE LTRIM(RTRIM(ISNULL(ofpPay.PayType, N''))) = @PaymentPayType
+    )`;
+  if (paymentType === 'online') {
+    where.push(latestSuccessfulOnlineSql(`LTRIM(RTRIM(ISNULL(opPay.PaymentChannel, N'Internet'))) <> N'Pos'`));
+  } else if (paymentType === 'pcposkiosk') {
+    where.push(latestSuccessfulOnlineSql(`LTRIM(RTRIM(ISNULL(opPay.PaymentChannel, N''))) = N'Pos' AND ISNULL(opPay.ViaKiosk, 0) = 1`));
+  } else if (paymentType === 'pcpos') {
+    where.push(latestSuccessfulOnlineSql(`LTRIM(RTRIM(ISNULL(opPay.PaymentChannel, N''))) = N'Pos' AND ISNULL(opPay.ViaKiosk, 0) = 0`));
+  } else if (paymentType === 'pos' || paymentType === 'nonpos') {
+    request.input('PaymentPayType', sql.NVarChar(50), paymentType === 'pos' ? 'پوز' : 'غیر از پوز');
+    where.push(`NOT ${successfulOnlineSql} AND ${latestOfflinePayTypeSql}`);
   }
   if (search) {
     request.input('Search', sql.NVarChar(120), `%${search}%`);
@@ -426,6 +494,8 @@ function bindFilters(request, filters = {}) {
 }
 
 export async function queryComprehensiveReport(pool, { fieldKeys, filters, page = 1, pageSize = 25, forExport = false }) {
+  await ensureOfflinePayType(pool);
+  await ensureOnlinePaymentChannel(pool);
   const fields = resolveFields(fieldKeys);
   const safePage = Math.max(1, Number(page) || 1);
   const safePageSize = Math.min(100, Math.max(10, Number(pageSize) || 25));
@@ -495,7 +565,7 @@ export function statusLabel(value) {
   return STATUS_LABELS[value] || value;
 }
 
-export function buildExcelXml(fields, rows) {
+export function buildExcelXml(fields, rows, sheetName = 'گزارش جامع') {
   const header = fields.map((field) =>
     `<Cell><Data ss:Type="String">${xmlEscape(field.label)}</Data></Cell>`
   ).join('');
@@ -508,7 +578,7 @@ export function buildExcelXml(fields, rows) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <?mso-application progid="Excel.Sheet"?>
 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
-<Worksheet ss:Name="گزارش جامع">
+<Worksheet ss:Name="${xmlEscape(sheetName)}">
 <Table>
 <Row>${header}</Row>
 ${body}

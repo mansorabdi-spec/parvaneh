@@ -52,6 +52,7 @@ const ManageCompanies = lazy(() => import('./pages/ManageCompanies.jsx'))
 const AdminSiteSettings = lazy(() => import('./pages/AdminSiteSettings.jsx'))
 const RenewActivityLicense = lazy(() => import('./pages/RenewActivityLicense.jsx'))
 const RenewEmploymentLicense = lazy(() => import('./pages/RenewEmploymentLicense.jsx'))
+const FacilitatedRenewal = lazy(() => import('./pages/FacilitatedRenewal.jsx'))
 const RenewExploitationLicense = lazy(() => import('./pages/RenewExploitationLicense.jsx'))
 const ChangeActivityLicense = lazy(() => import('./pages/ChangeActivityLicense.jsx'))
 const ChangeEmploymentLicense = lazy(() => import('./pages/ChangeEmploymentLicense.jsx'))
@@ -326,6 +327,8 @@ function AppShell({ token, user, companyName, theme, toggleTheme, onLoggedIn, on
             <Route path="/" element={<Home />} />
             <Route path="/licenses/activity/issue" element={<ProtectedRoute pageKey="issue_license" element={<IssueLicense user={user} />} />} />
             <Route path="/licenses/activity/renew/:requestId" element={<ProtectedRoute pageKeys={['renew_license', 'workflow_inbox']} element={<RenewActivityLicense user={user} />} />} />
+            <Route path="/licenses/activity/facilitated-renewal" element={<ProtectedRoute element={<FacilitatedRenewal key="activity" kind="activity" />} />} />
+            <Route path="/licenses/activity/facilitated-renewal/:requestId" element={<ProtectedRoute element={<RenewActivityLicense key="facilitated" user={user} facilitatedCompletion />} />} />
             <Route path="/licenses/activity/change/:requestId" element={<ProtectedRoute pageKeys={['change_license', 'workflow_inbox']} element={<ChangeActivityLicense user={user} />} />} />
             <Route path="/licenses/activity/legal/change/:requestId" element={<ProtectedRoute pageKeys={['change_license', 'workflow_inbox']} element={<ChangeActivityLegalLicense user={user} />} />} />
             <Route path="/licenses/activity/cancel" element={<ProtectedRoute pageKey="cancel_license" element={<LicenseCancellation />} />} />
@@ -333,6 +336,8 @@ function AppShell({ token, user, companyName, theme, toggleTheme, onLoggedIn, on
             {/* Employment License Routes */}
             <Route path="/licenses/employment/issue" element={<ProtectedRoute pageKey="employment_issue" element={<IssueEmploymentLicense user={user} />} />} />
             <Route path="/licenses/employment/renew/:requestId" element={<ProtectedRoute pageKeys={['employment_renew', 'workflow_inbox']} element={<RenewEmploymentLicense user={user} />} />} />
+            <Route path="/licenses/employment/facilitated-renewal" element={<ProtectedRoute element={<FacilitatedRenewal key="employment" kind="employment" />} />} />
+            <Route path="/licenses/employment/facilitated-renewal/:requestId" element={<ProtectedRoute element={<RenewEmploymentLicense key="facilitated" user={user} facilitatedCompletion />} />} />
             <Route path="/licenses/employment/change/:requestId" element={<ProtectedRoute pageKeys={['employment_change', 'workflow_inbox']} element={<ChangeEmploymentLicense user={user} />} />} />
             <Route path="/licenses/employment/revoke" element={<ProtectedRoute pageKey="employment_revoke" element={<div style={{padding: '20px'}}>صفحه ابطال پروانه اشتغال (در دست توسعه)</div>} />} />
             

@@ -303,13 +303,15 @@ export default function Kiosk() {
       style={{
         minHeight: '100vh',
         display: 'flex',
+        flexDirection: 'column',
         alignItems: 'center',
-        justifyContent: 'center',
+        boxSizing: 'border-box',
         padding: '24px',
         background: 'linear-gradient(160deg, #e8f4fd 0%, #f0f7ff 45%, #ffffff 100%)',
         direction: 'rtl'
       }}
     >
+      <div style={{ flex: 1 }} />
       <div style={{ width: '100%', maxWidth: hasUnpaid ? '560px' : '480px' }}>
         <div style={{ textAlign: 'center', marginBottom: '28px', background: '#000', borderRadius: '16px', padding: '20px' }}>
           <img
@@ -634,6 +636,7 @@ export default function Kiosk() {
           </div>
         </div>
       </div>
+      <div style={{ flex: 3 }} />
     </div>
   )
 }

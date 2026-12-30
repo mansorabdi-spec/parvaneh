@@ -6,9 +6,12 @@ import { authRequired } from '../../middleware/auth.js';
 import {
   createFacilitatedActivityRequest,
   createFacilitatedEmploymentRequest,
+  quoteFacilitatedEmployment,
+  lookupFacilitatedEmploymentPlate,
   getFacilitatedRequest,
   submitFacilitatedRequest
 } from '../../lib/facilitatedIssue.js';
+import { listFacilitatedRenewals, createFacilitatedRenewal } from '../../lib/facilitatedRenewal.js';
 
 const router = Router();
 
@@ -86,7 +89,11 @@ router.post('/vehicle/:vehicleId/finalize', authRequired, createVehicleRequest);
 // Finalize employment request
 router.post('/employment/finalize', authRequired, createEmploymentRequest);
 router.post('/facilitated/activity', authRequired, createFacilitatedActivityRequest);
+router.post('/facilitated/employment/plate', authRequired, lookupFacilitatedEmploymentPlate);
+router.post('/facilitated/employment/quote', authRequired, quoteFacilitatedEmployment);
 router.post('/facilitated/employment', authRequired, createFacilitatedEmploymentRequest);
+router.get('/facilitated/renewal/:kind', authRequired, listFacilitatedRenewals);
+router.post('/facilitated/renewal/:kind', authRequired, createFacilitatedRenewal);
 router.get('/facilitated/requests/:requestId', authRequired, getFacilitatedRequest);
 router.post('/facilitated/requests/:requestId/submit', authRequired, submitFacilitatedRequest);
 // Finalize exploitation request

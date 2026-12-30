@@ -6,6 +6,7 @@ import { getPool, sql } from '../lib/db.js';
 import { excludeCancelledLicenseSql } from '../lib/activeLicense.js';
 import { ensureOnlinePaymentChannel } from '../lib/ensureOnlinePaymentChannel.js';
 import { ensureOfflinePayType } from '../lib/ensureOfflinePayType.js';
+import { ensureFacilitatedSchema } from '../lib/facilitatedIssue.js';
 import { logLicenseHistory, calculateExpiryDate } from '../utils/licenseHistoryLogger.js';
 import { logLicenseRenewal } from '../utils/licenseRenewalLogger.js';
 import { getCurrentShamsiDate, addOneYearShamsi, shamsiToGregorian, gregorianToShamsi } from '../utils/shamsiDateUtils.js';
@@ -177,6 +178,27 @@ export async function verifyLicenseByTracking(req, res, next) {
 }
 
 // Get user's inbox (کارتابل) - all requests assigned to them based on CURRENT ACTIVE ROLE
+// Latest active expiry for the tracking numbers already collected in #steps.
+function inboxExpirySql(hint) {
+  return `
+      SELECT h.TrackingNo, h.ExpiryDate,
+        ROW_NUMBER() OVER (PARTITION BY h.TrackingNo ORDER BY h.CreatedAt DESC, h.HistoryID DESC) AS rn
+      INTO #expiry
+      FROM LicenseHistory h ${hint}
+      WHERE h.[Status] = 'Active'
+        AND EXISTS (SELECT 1 FROM #steps s WHERE s.TrackingNo = h.TrackingNo);`;
+}
+
+// mssql ignores a per-request timeout property, so cancel explicitly.
+async function queryWithTimeout(request, text, ms) {
+  const timer = setTimeout(() => request.cancel(), ms);
+  try {
+    return await request.query(text);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function getMyInbox(req, res, next) {
   try {
     const userId = req.user.id;
@@ -210,7 +232,30 @@ export async function getMyInbox(req, res, next) {
     // Query 1: Workflow tasks assigned to current role
     // Show each request only at its current pending step (minimum StepOrder among Pending steps)
     // Using subquery instead of CTE and WITHOUT NOLOCK hints to avoid SQL Server syntax issues
+    // Narrow the rows into temp tables first. Joining the whole LicenseHistory
+    // table in one statement needs a large memory grant and can stall when
+    // SQL Server is short on memory.
     const workflowQuery = `
+      SET NOCOUNT ON;
+      SELECT Id, RequestID, StepOrder, RoleName, AssignedUserId
+      INTO #pending
+      FROM RequestWorkflowSteps
+      WHERE [Status] = 'Pending';
+
+      SELECT p.Id, p.RequestID, vr.TrackingNo
+      INTO #steps
+      FROM #pending p
+      INNER JOIN VehicleRequests vr ON vr.RequestID = p.RequestID
+      WHERE LTRIM(RTRIM(p.RoleName)) = LTRIM(RTRIM(@CurrentRole))
+        AND (p.AssignedUserId IS NULL OR p.AssignedUserId = @UserId)
+        AND NOT (vr.HasDeficiency = 1 AND vr.DeficiencySenderStepOrder = p.StepOrder)
+        AND NOT EXISTS (
+          SELECT 1 FROM #pending earlier
+          WHERE earlier.RequestID = p.RequestID AND earlier.StepOrder < p.StepOrder
+        );
+
+      ${inboxExpirySql('')}
+
       SELECT
         rws.Id AS WorkflowStepId,
         rws.RequestID,
@@ -251,52 +296,34 @@ export async function getMyInbox(req, res, next) {
           ) THEN 1
           ELSE 0
         END AS HasSuccessfulPayment
-      FROM RequestWorkflowSteps rws
+      FROM #steps s
+      INNER JOIN RequestWorkflowSteps rws ON rws.Id = s.Id
       INNER JOIN VehicleRequests vr ON rws.RequestID = vr.RequestID
-      INNER JOIN (
-        SELECT
-          RequestID,
-          MIN(StepOrder) AS MinPendingStep
-        FROM RequestWorkflowSteps
-        WHERE [Status] = 'Pending'
-        GROUP BY RequestID
-      ) ps ON rws.RequestID = ps.RequestID AND rws.StepOrder = ps.MinPendingStep
       LEFT JOIN Vehicles v ON vr.VehicleID = v.VehicleID
       LEFT JOIN Persons p ON vr.NationalCode = p.NationalCode
       LEFT JOIN CompanyInfo ci ON vr.CompanyNationalId = ci.NationalId
       LEFT JOIN LookupValue lt ON vr.LicenseTypeId = lt.Id
       LEFT JOIN LookupValue ot ON vr.OperationTypeId = ot.Id
-      LEFT JOIN (
-        SELECT lh1.*
-        FROM LicenseHistory lh1
-        INNER JOIN (
-          SELECT TrackingNo, MAX(CreatedAt) AS MaxCreatedAt
-          FROM LicenseHistory
-          WHERE [Status] = 'Active'
-          GROUP BY TrackingNo
-        ) lh2 ON lh1.TrackingNo = lh2.TrackingNo AND lh1.CreatedAt = lh2.MaxCreatedAt
-      ) lh ON vr.TrackingNo = lh.TrackingNo
-      WHERE rws.[Status] = 'Pending'
-        AND LTRIM(RTRIM(rws.RoleName)) = LTRIM(RTRIM(@CurrentRole))
-        AND (rws.AssignedUserId IS NULL OR rws.AssignedUserId = @UserId)
-        AND NOT (vr.HasDeficiency = 1 AND vr.DeficiencySenderStepOrder = rws.StepOrder)
-      ORDER BY vr.CreatedAt DESC
+      LEFT JOIN #expiry lh ON vr.TrackingNo = lh.TrackingNo AND lh.rn = 1
+      ORDER BY vr.CreatedAt DESC;
+      DROP TABLE #pending; DROP TABLE #steps; DROP TABLE #expiry;
     `;
     
     const workflowRequest = pool.request();
     workflowRequest.input('UserId', sql.Int, userId);
     workflowRequest.input('CurrentRole', sql.NVarChar(50), currentRole);
     
-    // Set a shorter timeout for this request
-    workflowRequest.timeout = 10000; // 10 seconds
-    
     let workflowTasks = [];
     try {
-      const workflowResult = await workflowRequest.query(workflowQuery);
+      const workflowResult = await queryWithTimeout(workflowRequest, workflowQuery, 15000);
       workflowTasks = workflowResult.recordset || [];
       console.log(`✅ Workflow query returned ${workflowTasks.length} results for role: ${currentRole}`);
     } catch (err) {
       console.error('⚠️ Workflow query error:', err.message);
+      // Expert roles only have workflow tasks, so an empty list would be misleading.
+      if (!includesOwnRequests(currentRole)) {
+        return res.status(503).json({ message: 'دریافت پرونده‌های کارتابل انجام نشد. لطفاً چند لحظه بعد دوباره تلاش کنید.' });
+      }
       // Continue without workflow tasks if error occurs
     }
     
@@ -308,6 +335,14 @@ export async function getMyInbox(req, res, next) {
       console.log(`⏭️ Skipping own submitted requests for role: ${currentRole}`);
     } else {
     const myRequestsQuery = `
+      SET NOCOUNT ON;
+      SELECT RequestID, TrackingNo
+      INTO #steps
+      FROM VehicleRequests WITH (NOLOCK)
+      WHERE SubmittedByUserId = @UserId;
+
+      ${inboxExpirySql('WITH (NOLOCK)')}
+
       SELECT 
         NULL AS WorkflowStepId,
         vr.RequestID,
@@ -348,32 +383,28 @@ export async function getMyInbox(req, res, next) {
           ) THEN 1
           ELSE 0
         END AS HasSuccessfulPayment
-      FROM VehicleRequests vr WITH (NOLOCK)
+      FROM #steps s
+      INNER JOIN VehicleRequests vr WITH (NOLOCK) ON vr.RequestID = s.RequestID
       LEFT JOIN Vehicles v WITH (NOLOCK) ON vr.VehicleID = v.VehicleID
       LEFT JOIN Persons p WITH (NOLOCK) ON vr.NationalCode = p.NationalCode
       LEFT JOIN CompanyInfo ci WITH (NOLOCK) ON vr.CompanyNationalId = ci.NationalId
       LEFT JOIN LookupValue lt WITH (NOLOCK) ON vr.LicenseTypeId = lt.Id
       LEFT JOIN LookupValue ot WITH (NOLOCK) ON vr.OperationTypeId = ot.Id
-      LEFT JOIN (
-        SELECT lh1.*,
-          ROW_NUMBER() OVER (PARTITION BY lh1.TrackingNo ORDER BY lh1.CreatedAt DESC, lh1.HistoryID DESC) AS rn
-        FROM LicenseHistory lh1 WITH (NOLOCK)
-        WHERE lh1.[Status] = 'Active'
-      ) lh ON vr.TrackingNo = lh.TrackingNo AND lh.rn = 1
-      WHERE vr.SubmittedByUserId = @UserId
-      ORDER BY vr.CreatedAt DESC
+      LEFT JOIN #expiry lh ON vr.TrackingNo = lh.TrackingNo AND lh.rn = 1
+      ORDER BY vr.CreatedAt DESC;
+      DROP TABLE #steps; DROP TABLE #expiry;
     `;
     
     const myRequestsRequest = pool.request();
     myRequestsRequest.input('UserId', sql.Int, userId);
-    myRequestsRequest.timeout = 10000; // 10 seconds
     
     try {
-      const myRequestsResult = await myRequestsRequest.query(myRequestsQuery);
+      const myRequestsResult = await queryWithTimeout(myRequestsRequest, myRequestsQuery, 15000);
       myRequests = myRequestsResult.recordset || [];
     } catch (err) {
-      console.error('⚠️ My requests query timeout, skipping user requests:', err.message);
-      // Continue without user requests if timeout occurs
+      console.error('⚠️ My requests query failed:', err.message);
+      // An empty list here would look like the user has no cases.
+      return res.status(503).json({ message: 'دریافت پرونده‌های کارتابل انجام نشد. لطفاً چند لحظه بعد دوباره تلاش کنید.' });
     }
     }
     
@@ -515,17 +546,37 @@ export async function getRequestDetail(req, res, next) {
     
     const request = reqResult.recordset[0];
     if (!request) return res.status(404).json({ message: 'Request not found' });
+
+    // Facilitated cases keep the applicant on RequestIssuanceDraft until the
+    // remaining fields are completed. VehicleRequests.NationalCode stays empty
+    // until a Persons/CompanyInfo row already exists.
+    await ensureFacilitatedSchema(pool);
+    let draft = null;
+    try {
+      const draftResult = await pool.request()
+        .input('RequestID', sql.BigInt, requestId)
+        .query(`
+          SELECT TOP 1 NationalCode, CompanyNationalId, OwnershipType, VIN, LinkedVehicleID
+          FROM RequestIssuanceDraft
+          WHERE RequestID = @RequestID
+        `);
+      draft = draftResult.recordset[0] || null;
+    } catch (draftError) {
+      console.error('Could not load issuance draft for request detail:', draftError.message);
+    }
+    const draftNationalCode = String(draft?.NationalCode || '').trim() || null;
+    const draftCompanyNationalId = String(draft?.CompanyNationalId || '').trim() || null;
     
     // Get vehicleId from request
-    let vehicleId = request.VehicleID;
+    let vehicleId = request.VehicleID || draft?.LinkedVehicleID || null;
     
     // For employment licenses (LicenseTypeId = 67), use request.NationalCode (applicant)
     // For activity licenses, use RegistrarNationalCode (vehicle owner) if available
     // This ensures employment licenses show the applicant's info, not the vehicle owner's info
     const isEmploymentLicense = request.LicenseTypeId === 67;
     const nationalCode = isEmploymentLicense 
-      ? request.NationalCode 
-      : (request.RegistrarNationalCode || request.NationalCode);
+      ? (request.NationalCode || draftNationalCode)
+      : (request.RegistrarNationalCode || request.NationalCode || draftNationalCode);
     
     // Check if user is the owner of this request (by userId or by national code)
     const userNationalCodeResult = await pool.request()
@@ -534,7 +585,8 @@ export async function getRequestDetail(req, res, next) {
     const userNationalCode = userNationalCodeResult.recordset[0]?.NationalCode;
     
     const isOwner = request.SubmittedByUserId === userId || 
-                    (userNationalCode && nationalCode && userNationalCode === nationalCode);
+                    (userNationalCode && nationalCode && userNationalCode === nationalCode) ||
+                    (userNationalCode && draftCompanyNationalId && userNationalCode === draftCompanyNationalId);
     
     // Check if user has permission to view this request
     // User can view if: they are the owner OR they have any view permission OR request is approved
@@ -545,8 +597,9 @@ export async function getRequestDetail(req, res, next) {
                                   permissions['admin_workflow_requests']?.canView;
     
     const isApprovedForPrint = request.Status?.toLowerCase() === 'approved';
+    const isAdminViewer = isWorkflowAdmin(req.user);
     
-    if (!isOwner && !hasAnyViewPermission && !isApprovedForPrint) {
+    if (!isOwner && !hasAnyViewPermission && !isApprovedForPrint && !isAdminViewer) {
       return res.status(403).json({ 
         message: 'دسترسی به این عملیات ندارید',
         error: 'Access denied: You do not have permission to view this request'
@@ -621,9 +674,10 @@ export async function getRequestDetail(req, res, next) {
         licenseTypeName: request.LicenseTypeName || null,
         operationTypeId: request.OperationTypeId || null,
         operationTypeName: request.OperationTypeName || null,
-        // National codes (person or company)
-        nationalCode: request.NationalCode || null,
-        companyNationalId: request.CompanyNationalId || null,
+        // National codes (person or company). Incomplete facilitated cases
+        // keep these on the issuance draft until completion.
+        nationalCode: request.NationalCode || draftNationalCode || null,
+        companyNationalId: request.CompanyNationalId || draftCompanyNationalId || null,
         // Payment and discount info
         originalAmount: request.OriginalAmount || null,
         discountAmount: request.DiscountAmount || null,
@@ -676,7 +730,7 @@ export async function getRequestDetail(req, res, next) {
     const isApproved = request.Status?.toLowerCase() === 'approved';
     
     // Person info - show if user has permission, is owner, or request is approved
-    if ((permissions['view_person_info']?.canView || isOwner || isApproved) && nationalCode) {
+    if ((permissions['view_person_info']?.canView || isOwner || isApproved || isWorkflowAdmin(req.user)) && nationalCode) {
       const personResult = await pool.request()
         .input('NationalCode', sql.NVarChar(20), nationalCode)
         .query(`
@@ -697,6 +751,36 @@ export async function getRequestDetail(req, res, next) {
           WHERE p.NationalCode = @NationalCode
         `);
       response.person = personResult.recordset[0] || null;
+
+      // Signup already stored the applicant name. Use it until the personal
+      // form creates the Persons row during completion.
+      if (!response.person && nationalCode) {
+        const ownerUserResult = await pool.request()
+          .input('NationalCode', sql.NVarChar(20), nationalCode)
+          .query(`
+            SELECT TOP 1 NationalCode, FirstName, LastName, FullName
+            FROM Users
+            WHERE NationalCode = @NationalCode
+            ORDER BY Id
+          `);
+        const ownerUser = ownerUserResult.recordset[0];
+        if (ownerUser) {
+          const fullName = String(ownerUser.FullName || '').trim();
+          const nameParts = fullName.split(/\s+/).filter(Boolean);
+          response.person = {
+            NationalCode: ownerUser.NationalCode,
+            FirstName: ownerUser.FirstName || nameParts[0] || '',
+            LastName: ownerUser.LastName || nameParts.slice(1).join(' ') || '',
+            FatherName: null,
+            IdSerial: null,
+            BirthProvinceId: null,
+            BirthCityId: null,
+            BirthDateJalali: null,
+            Gender: null,
+            MaritalStatus: null
+          };
+        }
+      }
       
       // Residences
       const residencesResult = await pool.request()
@@ -727,7 +811,7 @@ export async function getRequestDetail(req, res, next) {
     }
     
     // Person documents
-    if ((permissions['view_person_documents']?.canView || isOwner || isApproved) && nationalCode) {
+    if ((permissions['view_person_documents']?.canView || isOwner || isApproved || isWorkflowAdmin(req.user)) && nationalCode) {
       const docsResult = await pool.request()
         .input('NationalCode', sql.NVarChar(20), nationalCode)
         .query(`
@@ -741,7 +825,7 @@ export async function getRequestDetail(req, res, next) {
     }
     
     // Vehicle info - only load if VehicleID exists (not for employment licenses)
-    if ((permissions['view_vehicle_info']?.canView || isOwner || isApproved) && actualVehicleId) {
+    if ((permissions['view_vehicle_info']?.canView || isOwner || isApproved || isWorkflowAdmin(req.user)) && actualVehicleId) {
       const vehicleResult = await pool.request()
         .input('VehicleID', sql.BigInt, actualVehicleId)
         .query(`
@@ -788,7 +872,7 @@ export async function getRequestDetail(req, res, next) {
     // Both exploitation licenses AND legal entity activity licenses use request.CompanyNationalId
     // CompanyNationalId contains the company's NationalId (شناسه ملی - 11 digits)
     // NationalCode is only used for individual licenses (points to Persons table)
-    let companySearchCode = request.CompanyNationalId || request.NationalCode;
+    let companySearchCode = request.CompanyNationalId || draftCompanyNationalId || request.NationalCode;
     
     // Fallback: If CompanyNationalId is null but vehicle exists, try to find company by vehicle's RegistrarNationalCode
     if (!companySearchCode && response.vehicle?.RegistrarNationalCode) {
@@ -808,7 +892,7 @@ export async function getRequestDetail(req, res, next) {
       isApproved
     });
     
-    if ((permissions['view_person_info']?.canView || isOwner || isApproved) && companySearchCode) {
+    if ((permissions['view_person_info']?.canView || isOwner || isApproved || isWorkflowAdmin(req.user)) && companySearchCode) {
       // Try to find company by NationalId first, then by NationalCode (owner's national code)
       const companyResult = await pool.request()
         .input('SearchCode', sql.NVarChar(100), companySearchCode)
@@ -967,7 +1051,7 @@ export async function getRequestDetail(req, res, next) {
     }
     
     // Vehicle documents - only load if VehicleID exists
-    if ((permissions['view_vehicle_documents']?.canView || isOwner || isApproved) && actualVehicleId) {
+    if ((permissions['view_vehicle_documents']?.canView || isOwner || isApproved || isWorkflowAdmin(req.user)) && actualVehicleId) {
       const vDocsResult = await pool.request()
         .input('VehicleID', sql.BigInt, actualVehicleId)
         .query(`
@@ -981,7 +1065,7 @@ export async function getRequestDetail(req, res, next) {
     }
     
     // Discount documents
-    if (permissions['view_discount_documents']?.canView || isOwner || isApproved) {
+    if (permissions['view_discount_documents']?.canView || isOwner || isApproved || isWorkflowAdmin(req.user)) {
       const discDocsResult = await pool.request()
         .input('VehicleID', sql.BigInt, actualVehicleId)
         .query(`
@@ -995,7 +1079,7 @@ export async function getRequestDetail(req, res, next) {
     }
     
     // Payments - get both online and offline payments for this request
-    if (permissions['view_payments']?.canView || isOwner || isApproved) {
+    if (permissions['view_payments']?.canView || isOwner || isApproved || isWorkflowAdmin(req.user)) {
       // Online payments
       await ensureOnlinePaymentChannel(pool);
       await ensureOfflinePayType(pool);
@@ -1953,6 +2037,7 @@ export async function initializeWorkflow(requestId, userId, pool, paymentType = 
 export async function getAllRequests(req, res, next) {
   try {
     const pool = await getPool();
+    await ensureFacilitatedSchema(pool);
     
     // Check if workflow tables exist
     const tableCheck = await pool.request()
@@ -1996,33 +2081,121 @@ export async function getAllRequests(req, res, next) {
       request.input('TrackingNo', sql.NVarChar, `%${filters.trackingNo}%`);
     }
     if (filters.licenseType) {
-      whereConditions.push('lt.Name LIKE @LicenseType');
+      whereConditions.push(`EXISTS (
+        SELECT 1 FROM LookupValue lt
+        WHERE lt.Id = vr.LicenseTypeId AND lt.Name LIKE @LicenseType
+      )`);
       request.input('LicenseType', sql.NVarChar, `%${filters.licenseType}%`);
     }
     if (filters.operationType) {
-      whereConditions.push('ot.Name LIKE @OperationType');
+      whereConditions.push(`EXISTS (
+        SELECT 1 FROM LookupValue ot
+        WHERE ot.Id = vr.OperationTypeId AND ot.Name LIKE @OperationType
+      )`);
       request.input('OperationType', sql.NVarChar, `%${filters.operationType}%`);
     }
     if (filters.applicantName) {
-      whereConditions.push('(ci.CompanyName LIKE @ApplicantName OR p.FirstName LIKE @ApplicantName OR p.LastName LIKE @ApplicantName)');
+      whereConditions.push(`(
+        EXISTS (
+          SELECT 1 FROM Users u
+          WHERE u.Id = vr.SubmittedByUserId
+            AND (
+              u.FullName LIKE @ApplicantName
+              OR u.FirstName LIKE @ApplicantName
+              OR u.LastName LIKE @ApplicantName
+            )
+        )
+        OR EXISTS (
+          SELECT 1 FROM Persons p
+          WHERE (p.FirstName LIKE @ApplicantName OR p.LastName LIKE @ApplicantName)
+            AND (
+              p.NationalCode = vr.NationalCode
+              OR EXISTS (
+                SELECT 1 FROM RequestIssuanceDraft d
+                WHERE d.RequestID = vr.RequestID AND d.NationalCode = p.NationalCode
+              )
+            )
+        )
+        OR EXISTS (
+          SELECT 1 FROM CompanyInfo ci
+          WHERE ci.CompanyName LIKE @ApplicantName
+            AND (
+              ci.NationalId = vr.CompanyNationalId
+              OR EXISTS (
+                SELECT 1 FROM RequestIssuanceDraft d
+                WHERE d.RequestID = vr.RequestID AND d.CompanyNationalId = ci.NationalId
+              )
+            )
+        )
+      )`);
       request.input('ApplicantName', sql.NVarChar, `%${filters.applicantName}%`);
     }
     if (filters.nationalCode) {
+      const nationalCode = String(filters.nationalCode).trim();
+      const exactNationalCode = /^\d{10,11}$/.test(nationalCode);
+      const nationalCodePredicate = exactNationalCode ? '= @NationalCode' : 'LIKE @NationalCode';
       whereConditions.push(`(
-        vr.NationalCode LIKE @NationalCode
-        OR vr.CompanyNationalId LIKE @NationalCode
-        OR srcIdent.NationalCode LIKE @NationalCode
-        OR srcIdent.CompanyNationalId LIKE @NationalCode
-        OR v.RegistrarNationalCode LIKE @NationalCode
+        vr.NationalCode ${nationalCodePredicate}
+        OR vr.CompanyNationalId ${nationalCodePredicate}
+        OR EXISTS (
+          SELECT 1 FROM RequestIssuanceDraft d
+          WHERE d.RequestID = vr.RequestID
+            AND (d.NationalCode ${nationalCodePredicate} OR d.CompanyNationalId ${nationalCodePredicate})
+        )
+        OR EXISTS (
+          SELECT 1 FROM Users u
+          WHERE u.Id = vr.SubmittedByUserId AND u.NationalCode ${nationalCodePredicate}
+        )
+        OR EXISTS (
+          SELECT 1 FROM Vehicles v
+          WHERE v.VehicleID = vr.VehicleID AND v.RegistrarNationalCode ${nationalCodePredicate}
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM RequestIssuanceDraft d
+          INNER JOIN Vehicles v ON v.VehicleID = d.LinkedVehicleID
+          WHERE d.RequestID = vr.RequestID AND v.RegistrarNationalCode ${nationalCodePredicate}
+        )
+        OR EXISTS (
+          SELECT 1 FROM VehicleRequests vr2
+          WHERE vr2.TrackingNo = vr.TrackingNo
+            AND (vr2.NationalCode ${nationalCodePredicate} OR vr2.CompanyNationalId ${nationalCodePredicate})
+        )
       )`);
-      request.input('NationalCode', sql.NVarChar, `%${filters.nationalCode}%`);
+      request.input('NationalCode', sql.NVarChar, exactNationalCode ? nationalCode : `%${nationalCode}%`);
     }
     if (filters.plateNumber) {
-      whereConditions.push('(v.PlateThreeDigits LIKE @PlateNumber OR v.PlateLetter LIKE @PlateNumber OR v.PlateRegion2 LIKE @PlateNumber OR v.PlateSerial2 LIKE @PlateNumber)');
+      whereConditions.push(`(
+        EXISTS (
+          SELECT 1 FROM Vehicles v
+          WHERE v.VehicleID = vr.VehicleID
+            AND (
+              v.PlateThreeDigits LIKE @PlateNumber OR v.PlateLetter LIKE @PlateNumber
+              OR v.PlateRegion2 LIKE @PlateNumber OR v.PlateSerial2 LIKE @PlateNumber
+            )
+        )
+        OR EXISTS (
+          SELECT 1 FROM RequestIssuanceDraft d
+          WHERE d.RequestID = vr.RequestID
+            AND (
+              d.PlateThreeDigits LIKE @PlateNumber OR d.PlateLetter LIKE @PlateNumber
+              OR d.PlateRegion2 LIKE @PlateNumber OR d.PlateSerial2 LIKE @PlateNumber
+            )
+        )
+      )`);
       request.input('PlateNumber', sql.NVarChar, `%${filters.plateNumber}%`);
     }
     if (filters.vin) {
-      whereConditions.push('v.VIN LIKE @VIN');
+      whereConditions.push(`(
+        EXISTS (
+          SELECT 1 FROM Vehicles v
+          WHERE v.VehicleID = vr.VehicleID AND v.VIN LIKE @VIN
+        )
+        OR EXISTS (
+          SELECT 1 FROM RequestIssuanceDraft d
+          WHERE d.RequestID = vr.RequestID AND d.VIN LIKE @VIN
+        )
+      )`);
       request.input('VIN', sql.NVarChar, `%${filters.vin}%`);
     }
     if (filters.status) {
@@ -2030,7 +2203,10 @@ export async function getAllRequests(req, res, next) {
       request.input('Status', sql.NVarChar, filters.status);
     }
     if (filters.submittedBy) {
-      whereConditions.push('u.FullName LIKE @SubmittedBy');
+      whereConditions.push(`EXISTS (
+        SELECT 1 FROM Users u
+        WHERE u.Id = vr.SubmittedByUserId AND u.FullName LIKE @SubmittedBy
+      )`);
       request.input('SubmittedBy', sql.NVarChar, `%${filters.submittedBy}%`);
     }
     
@@ -2061,84 +2237,45 @@ export async function getAllRequests(req, res, next) {
     
     // Print status filter
     if (filters.printStatus === 'printed') {
-      whereConditions.push('lpl.RequestID IS NOT NULL');
+      whereConditions.push('EXISTS (SELECT 1 FROM LicensePrintLog lpl WHERE lpl.RequestID = vr.RequestID)');
     } else if (filters.printStatus === 'notPrinted') {
-      whereConditions.push('lpl.RequestID IS NULL');
+      whereConditions.push('NOT EXISTS (SELECT 1 FROM LicensePrintLog lpl WHERE lpl.RequestID = vr.RequestID)');
     }
     
     const whereClause = whereConditions.length > 0 ? 'WHERE ' + whereConditions.join(' AND ') : '';
     
-    // Get total count for pagination
+    // Count and page on VehicleRequests first so identity search does not
+    // drag the heavy display joins across the whole table.
     const countQuery = `
-      SELECT COUNT(DISTINCT vr.RequestID) AS Total
+      SELECT COUNT(*) AS Total
       FROM VehicleRequests vr
-      LEFT JOIN Vehicles v ON vr.VehicleID = v.VehicleID
-      -- Earliest request on this tracking number that actually stored the applicant.
-      -- Activity renewals are inserted without NationalCode/CompanyNationalId.
-      LEFT JOIN (
-        SELECT
-          TrackingNo,
-          NULLIF(LTRIM(RTRIM(NationalCode)), N'') AS NationalCode,
-          NULLIF(LTRIM(RTRIM(CompanyNationalId)), N'') AS CompanyNationalId
-        FROM (
-          SELECT
-            TrackingNo,
-            NationalCode,
-            CompanyNationalId,
-            ROW_NUMBER() OVER (
-              PARTITION BY TrackingNo
-              ORDER BY
-                CASE
-                  WHEN NULLIF(LTRIM(RTRIM(NationalCode)), N'') IS NOT NULL
-                    OR NULLIF(LTRIM(RTRIM(CompanyNationalId)), N'') IS NOT NULL
-                  THEN 0 ELSE 1
-                END,
-                CreatedAt ASC,
-                RequestID ASC
-            ) AS rn
-          FROM VehicleRequests
-          WHERE TrackingNo IS NOT NULL
-        ) rankedIdentity
-        WHERE rn = 1
-          AND (NationalCode IS NOT NULL OR CompanyNationalId IS NOT NULL)
-      ) srcIdent ON srcIdent.TrackingNo = vr.TrackingNo
-      LEFT JOIN Persons p ON p.NationalCode = COALESCE(
-        NULLIF(LTRIM(RTRIM(vr.NationalCode)), N''),
-        srcIdent.NationalCode,
-        CASE
-          WHEN COALESCE(NULLIF(LTRIM(RTRIM(vr.CompanyNationalId)), N''), srcIdent.CompanyNationalId) IS NULL
-          THEN NULLIF(LTRIM(RTRIM(v.RegistrarNationalCode)), N'')
-        END
-      )
-      LEFT JOIN CompanyInfo ci ON ci.NationalId = COALESCE(
-        NULLIF(LTRIM(RTRIM(vr.CompanyNationalId)), N''),
-        srcIdent.CompanyNationalId,
-        CASE
-          WHEN COALESCE(NULLIF(LTRIM(RTRIM(vr.NationalCode)), N''), srcIdent.NationalCode) IS NULL
-          THEN NULLIF(LTRIM(RTRIM(v.RegistrarNationalCode)), N'')
-        END
-      )
-      LEFT JOIN Users u ON vr.SubmittedByUserId = u.Id
-      LEFT JOIN LookupValue lt ON vr.LicenseTypeId = lt.Id
-      LEFT JOIN LookupValue ot ON vr.OperationTypeId = ot.Id
-      LEFT JOIN (
-        SELECT DISTINCT RequestID FROM LicensePrintLog
-      ) lpl ON vr.RequestID = lpl.RequestID
-      LEFT JOIN (
-        SELECT lh1.*
-        FROM LicenseHistory lh1
-        INNER JOIN (
-          SELECT TrackingNo, MAX(CreatedAt) AS MaxCreatedAt
-          FROM LicenseHistory
-          WHERE [Status] = 'Active'
-          GROUP BY TrackingNo
-        ) lh2 ON lh1.TrackingNo = lh2.TrackingNo AND lh1.CreatedAt = lh2.MaxCreatedAt
-      ) lh ON vr.TrackingNo = lh.TrackingNo
       ${whereClause}
     `;
-    
+
     const countResult = await request.query(countQuery);
     const total = countResult.recordset[0].Total;
+
+    const idQuery = `
+      SELECT vr.RequestID
+      FROM VehicleRequests vr
+      ${whereClause}
+      ORDER BY vr.CreatedAt DESC
+      OFFSET @Offset ROWS
+      FETCH NEXT @PageSize ROWS ONLY
+    `;
+    request.input('Offset', sql.Int, offset);
+    request.input('PageSize', sql.Int, pageSize);
+    const idResult = await request.query(idQuery);
+    const pageIds = (idResult.recordset || []).map((row) => Number(row.RequestID)).filter((id) => Number.isFinite(id));
+    if (pageIds.length === 0) {
+      return res.json({
+        data: [],
+        total,
+        page,
+        pageSize,
+        totalPages: Math.ceil(total / pageSize)
+      });
+    }
     
     // Get paginated data with proper plate format
     const dataQuery = `
@@ -2153,14 +2290,19 @@ export async function getAllRequests(req, res, next) {
         vr.OperationTypeId,
         vr.NationalCode as RequestNationalCode,
         vr.CompanyNationalId as RequestCompanyNationalId,
-        v.VIN,
+        COALESCE(
+          NULLIF(LTRIM(RTRIM(v.VIN)), N''),
+          NULLIF(LTRIM(RTRIM(d.VIN)), N'')
+        ) AS VIN,
         v.ChassisNo,
         -- Proper Iranian plate format: ThreeDigits + Letter + TwoDigits + Region + Serial
         CASE 
-          WHEN v.PlateThreeDigits IS NOT NULL AND v.PlateLetter IS NOT NULL 
-               AND v.PlateRegion2 IS NOT NULL AND v.PlateSerial2 IS NOT NULL
-          THEN RTRIM(v.PlateThreeDigits) + N' ' + RTRIM(v.PlateLetter) + N' ' + 
-               RTRIM(v.PlateRegion2) + N' ' + RTRIM(v.PlateSerial2)
+          WHEN COALESCE(v.PlateThreeDigits, d.PlateThreeDigits) IS NOT NULL
+               AND COALESCE(v.PlateLetter, d.PlateLetter) IS NOT NULL
+               AND COALESCE(v.PlateRegion2, d.PlateRegion2) IS NOT NULL
+               AND COALESCE(v.PlateSerial2, d.PlateSerial2) IS NOT NULL
+          THEN RTRIM(COALESCE(v.PlateThreeDigits, d.PlateThreeDigits)) + N' ' + RTRIM(COALESCE(v.PlateLetter, d.PlateLetter)) + N' ' + 
+               RTRIM(COALESCE(v.PlateRegion2, d.PlateRegion2)) + N' ' + RTRIM(COALESCE(v.PlateSerial2, d.PlateSerial2))
           ELSE N'-'
         END AS PlateNumber,
         -- Person details
@@ -2178,16 +2320,25 @@ export async function getAllRequests(req, res, next) {
             THEN p.FirstName + N' ' + p.LastName
           WHEN NULLIF(LTRIM(RTRIM(p.FirstName)), N'') IS NOT NULL THEN p.FirstName
           WHEN NULLIF(LTRIM(RTRIM(p.LastName)), N'') IS NOT NULL THEN p.LastName
+          WHEN NULLIF(LTRIM(RTRIM(u.FullName)), N'') IS NOT NULL THEN u.FullName
+          WHEN NULLIF(LTRIM(RTRIM(u.FirstName)), N'') IS NOT NULL
+               AND NULLIF(LTRIM(RTRIM(u.LastName)), N'') IS NOT NULL
+            THEN u.FirstName + N' ' + u.LastName
+          WHEN NULLIF(LTRIM(RTRIM(u.FirstName)), N'') IS NOT NULL THEN u.FirstName
+          WHEN NULLIF(LTRIM(RTRIM(u.LastName)), N'') IS NOT NULL THEN u.LastName
           ELSE N'-'
         END AS ApplicantName,
         -- Companies show شناسه ملی; individuals show کد ملی.
         COALESCE(
           NULLIF(LTRIM(RTRIM(vr.CompanyNationalId)), N''),
+          NULLIF(LTRIM(RTRIM(d.CompanyNationalId)), N''),
           srcIdent.CompanyNationalId,
           CASE WHEN NULLIF(LTRIM(RTRIM(ci.CompanyName)), N'') IS NOT NULL THEN NULLIF(LTRIM(RTRIM(ci.NationalId)), N'') END,
           NULLIF(LTRIM(RTRIM(vr.NationalCode)), N''),
+          NULLIF(LTRIM(RTRIM(d.NationalCode)), N''),
           srcIdent.NationalCode,
           NULLIF(LTRIM(RTRIM(p.NationalCode)), N''),
+          NULLIF(LTRIM(RTRIM(u.NationalCode)), N''),
           N'-'
         ) AS NationalCode,
         u.FullName AS SubmittedByUserName,
@@ -2210,78 +2361,70 @@ export async function getAllRequests(req, res, next) {
           ELSE 0
         END AS HasSuccessfulPayment
       FROM VehicleRequests vr
-      LEFT JOIN Vehicles v ON vr.VehicleID = v.VehicleID
+      LEFT JOIN RequestIssuanceDraft d ON d.RequestID = vr.RequestID
+      LEFT JOIN Vehicles v ON v.VehicleID = COALESCE(vr.VehicleID, d.LinkedVehicleID)
       -- Earliest request on this tracking number that actually stored the applicant.
       -- Activity renewals are inserted without NationalCode/CompanyNationalId.
-      LEFT JOIN (
-        SELECT
-          TrackingNo,
-          NULLIF(LTRIM(RTRIM(NationalCode)), N'') AS NationalCode,
-          NULLIF(LTRIM(RTRIM(CompanyNationalId)), N'') AS CompanyNationalId
-        FROM (
-          SELECT
-            TrackingNo,
-            NationalCode,
-            CompanyNationalId,
-            ROW_NUMBER() OVER (
-              PARTITION BY TrackingNo
-              ORDER BY
-                CASE
-                  WHEN NULLIF(LTRIM(RTRIM(NationalCode)), N'') IS NOT NULL
-                    OR NULLIF(LTRIM(RTRIM(CompanyNationalId)), N'') IS NOT NULL
-                  THEN 0 ELSE 1
-                END,
-                CreatedAt ASC,
-                RequestID ASC
-            ) AS rn
-          FROM VehicleRequests
-          WHERE TrackingNo IS NOT NULL
-        ) rankedIdentity
-        WHERE rn = 1
-          AND (NationalCode IS NOT NULL OR CompanyNationalId IS NOT NULL)
-      ) srcIdent ON srcIdent.TrackingNo = vr.TrackingNo
+      OUTER APPLY (
+        SELECT TOP 1
+          NULLIF(LTRIM(RTRIM(vr2.NationalCode)), N'') AS NationalCode,
+          NULLIF(LTRIM(RTRIM(vr2.CompanyNationalId)), N'') AS CompanyNationalId
+        FROM VehicleRequests vr2
+        WHERE vr2.TrackingNo = vr.TrackingNo
+          AND (
+            NULLIF(LTRIM(RTRIM(vr2.NationalCode)), N'') IS NOT NULL
+            OR NULLIF(LTRIM(RTRIM(vr2.CompanyNationalId)), N'') IS NOT NULL
+          )
+        ORDER BY vr2.CreatedAt ASC, vr2.RequestID ASC
+      ) srcIdent
+      LEFT JOIN Users u ON vr.SubmittedByUserId = u.Id
       LEFT JOIN Persons p ON p.NationalCode = COALESCE(
         NULLIF(LTRIM(RTRIM(vr.NationalCode)), N''),
+        NULLIF(LTRIM(RTRIM(d.NationalCode)), N''),
         srcIdent.NationalCode,
         CASE
-          WHEN COALESCE(NULLIF(LTRIM(RTRIM(vr.CompanyNationalId)), N''), srcIdent.CompanyNationalId) IS NULL
-          THEN NULLIF(LTRIM(RTRIM(v.RegistrarNationalCode)), N'')
+          WHEN COALESCE(
+            NULLIF(LTRIM(RTRIM(vr.CompanyNationalId)), N''),
+            NULLIF(LTRIM(RTRIM(d.CompanyNationalId)), N''),
+            srcIdent.CompanyNationalId
+          ) IS NULL
+          THEN COALESCE(
+            NULLIF(LTRIM(RTRIM(v.RegistrarNationalCode)), N''),
+            NULLIF(LTRIM(RTRIM(u.NationalCode)), N'')
+          )
         END
       )
       LEFT JOIN CompanyInfo ci ON ci.NationalId = COALESCE(
         NULLIF(LTRIM(RTRIM(vr.CompanyNationalId)), N''),
+        NULLIF(LTRIM(RTRIM(d.CompanyNationalId)), N''),
         srcIdent.CompanyNationalId,
         CASE
-          WHEN COALESCE(NULLIF(LTRIM(RTRIM(vr.NationalCode)), N''), srcIdent.NationalCode) IS NULL
+          WHEN COALESCE(
+            NULLIF(LTRIM(RTRIM(vr.NationalCode)), N''),
+            NULLIF(LTRIM(RTRIM(d.NationalCode)), N''),
+            srcIdent.NationalCode
+          ) IS NULL
           THEN NULLIF(LTRIM(RTRIM(v.RegistrarNationalCode)), N'')
         END
       )
-      LEFT JOIN Users u ON vr.SubmittedByUserId = u.Id
       LEFT JOIN LookupValue lt ON vr.LicenseTypeId = lt.Id
       LEFT JOIN LookupValue ot ON vr.OperationTypeId = ot.Id
       LEFT JOIN (
         SELECT DISTINCT RequestID FROM LicensePrintLog
       ) lpl ON vr.RequestID = lpl.RequestID
-      LEFT JOIN (
-        SELECT lh1.*
+      OUTER APPLY (
+        SELECT TOP 1 lh1.ExpiryDate
         FROM LicenseHistory lh1
-        INNER JOIN (
-          SELECT TrackingNo, MAX(CreatedAt) AS MaxCreatedAt
-          FROM LicenseHistory
-          WHERE [Status] = 'Active'
-          GROUP BY TrackingNo
-        ) lh2 ON lh1.TrackingNo = lh2.TrackingNo AND lh1.CreatedAt = lh2.MaxCreatedAt
-      ) lh ON vr.TrackingNo = lh.TrackingNo
-      ${whereClause}
+        WHERE lh1.TrackingNo = vr.TrackingNo
+          AND lh1.[Status] = 'Active'
+        ORDER BY lh1.CreatedAt DESC
+      ) lh
+      WHERE vr.RequestID IN (${pageIds.join(',')})
       ORDER BY vr.CreatedAt DESC
-      OFFSET @Offset ROWS
-      FETCH NEXT @PageSize ROWS ONLY
     `;
-    
-    request.input('Offset', sql.Int, offset);
-    request.input('PageSize', sql.Int, pageSize);
-    
-    const result = await request.query(dataQuery);
+
+    const dataRequest = pool.request();
+    const result = await dataRequest.query(dataQuery);
     
     res.json({
       data: result.recordset || [],

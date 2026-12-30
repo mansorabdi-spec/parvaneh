@@ -1,7 +1,7 @@
 import { getPool, sql } from '../lib/db.js';
 import { excludeCancelledLicenseSql } from '../lib/activeLicense.js';
 import { initializeWorkflow } from './workflow.controller.js';
-import { assertFacilitatedVehicleMutation } from '../lib/facilitatedIssue.js';
+import { assertFacilitatedVehicleMutation, findOpenFacilitatedRenewal } from '../lib/facilitatedIssue.js';
 
 // ---------------- Sequence Counter Helper -----------------
 /**
@@ -870,6 +870,15 @@ export async function renewVehicleRequest(req, res, next) {
     }
     
     const pool = await getPool();
+
+    const openFacilitated = await findOpenFacilitatedRenewal(pool, existingTrackingNo);
+    if (openFacilitated) {
+      return res.status(400).json({
+        message: `برای این پروانه یک درخواست تمدید تسهیل‌شده باز وجود دارد. شماره پیگیری: ${openFacilitated.TrackingNo}`,
+        requestId: openFacilitated.RequestID,
+        status: openFacilitated.Status
+      });
+    }
     
     // Check if there's an ACTIVE request or license for this vehicle and license type
     // For renewal, we only block if there's a PENDING request (not yet processed)
@@ -2356,6 +2365,16 @@ export async function createEmploymentRequest(req, res, next) {
     const isRenewal = req.body?.isRenewal || false;
     
     if (isRenewal && existingTrackingNo) {
+      const openFacilitated = await findOpenFacilitatedRenewal(pool, existingTrackingNo);
+      if (openFacilitated) {
+        return res.status(400).json({
+          success: false,
+          message: `برای این پروانه یک درخواست تمدید تسهیل‌شده باز وجود دارد. شماره پیگیری: ${openFacilitated.TrackingNo}`,
+          trackingNo: openFacilitated.TrackingNo,
+          requestId: openFacilitated.RequestID,
+          status: openFacilitated.Status
+        });
+      }
       console.log(`🔄 Employment license renewal - using EXISTING tracking number: ${existingTrackingNo}`);
     }
     

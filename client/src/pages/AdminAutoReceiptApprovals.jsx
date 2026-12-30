@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import ManualDateInput from '../components/ManualDateInput.jsx'
 
 const emptyFilters = {
   trackingNo: '',
@@ -34,13 +35,38 @@ function applicantOf(row) {
   return row.companyName || row.personName || '-'
 }
 
+function sampleStatus(row) {
+  if (row.checkStatus === 'Uploaded') return 'در انتظار بررسی'
+  if (row.checkStatus === 'OcrFailed') return 'تصویر خوانده نشد'
+  if (row.checkStatus === 'ServiceUnavailable') return 'سرویس OCR در دسترس نبود'
+  if (row.autoApproved) return 'استخراج و تایید شد'
+  if (row.amountMatched && row.receiptMatched && row.dateMatched) return 'استخراج شد'
+  if (row.checkStatus === 'Extracted') return 'استخراج ناقص'
+  return row.checkStatus || '-'
+}
+
+function yesNo(value) {
+  if (value === true || value === 1) return 'بله'
+  if (value === false || value === 0) return 'خیر'
+  return '-'
+}
+
+function fileSizeLabel(bytes) {
+  const value = Number(bytes)
+  if (!value) return '-'
+  if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toLocaleString('fa-IR', { maximumFractionDigits: 1 })} مگابایت`
+  return `${Math.max(1, Math.round(value / 1024)).toLocaleString('fa-IR')} کیلوبایت`
+}
+
 export default function AdminAutoReceiptApprovals() {
   const [draft, setDraft] = useState(emptyFilters)
   const [filters, setFilters] = useState(emptyFilters)
   const [page, setPage] = useState(1)
   const [licenseTypes, setLicenseTypes] = useState([])
   const [result, setResult] = useState(null)
+  const [samples, setSamples] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [exporting, setExporting] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -81,12 +107,68 @@ export default function AdminAutoReceiptApprovals() {
     return () => { cancelled = true }
   }, [filters, page])
 
+  useEffect(() => {
+    let cancelled = false
+    api.get('/api/reports/auto-receipt-approvals/samples', { params: { page: 1, pageSize: 50 } })
+      .then(({ data }) => {
+        if (!cancelled) setSamples(data)
+      })
+      .catch(() => {
+        if (!cancelled) setSamples(null)
+      })
+    return () => { cancelled = true }
+  }, [filters, page])
+
   const totalPages = result ? Math.max(1, Math.ceil(result.total / result.pageSize)) : 1
 
   function applyFilters(event) {
     event.preventDefault()
     setPage(1)
     setFilters({ ...draft })
+  }
+
+  async function exportExcel() {
+    try {
+      setExporting(true)
+      setError('')
+      const response = await api.get('/api/reports/auto-receipt-approvals/export', {
+        params: {
+          trackingNo: draft.trackingNo || undefined,
+          q: draft.q || undefined,
+          status: draft.status || undefined,
+          autoApproved: draft.autoApproved || undefined,
+          licenseTypeId: draft.licenseTypeId || undefined,
+          fromDate: draft.fromDate || undefined,
+          toDate: draft.toDate || undefined
+        },
+        responseType: 'blob'
+      })
+      const blob = new Blob([response.data], { type: 'application/vnd.ms-excel' })
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(blob)
+      link.download = `تایید_خودکار_فیش_${new Date().toISOString().slice(0, 10)}.xls`
+      link.click()
+      URL.revokeObjectURL(link.href)
+      if (response.headers?.['x-export-truncated'] === '1') {
+        setError('خروجی اکسل حداکثر ۱۰٬۰۰۰ ردیف اول را شامل می‌شود.')
+      }
+    } catch (err) {
+      let message = 'خطا در خروجی اکسل'
+      const data = err.response?.data
+      if (data instanceof Blob) {
+        try {
+          const text = await data.text()
+          message = JSON.parse(text).message || message
+        } catch {
+          message = 'خطا در خروجی اکسل'
+        }
+      } else if (err.response?.data?.message) {
+        message = err.response.data.message
+      }
+      setError(message)
+    } finally {
+      setExporting(false)
+    }
   }
 
   return (
@@ -128,18 +210,37 @@ export default function AdminAutoReceiptApprovals() {
           <option value="Approved">تایید شده</option>
           <option value="Rejected">رد شده</option>
           <option value="FixDeficiency">رفع نقص</option>
+          <option value="PaidAwaitingCompletion">در انتظار تکمیل</option>
           <option value="Cancelled">ابطال شده</option>
         </select>
         <label style={{ fontSize: '13px', color: '#374151' }}>
           بررسی از تاریخ
-          <input type="date" value={draft.fromDate} onChange={(event) => setDraft((prev) => ({ ...prev, fromDate: event.target.value }))} style={{ ...inputStyle, marginTop: 4 }} />
+          <ManualDateInput
+            value={draft.fromDate}
+            onChange={(value) => setDraft((prev) => ({ ...prev, fromDate: value }))}
+            placeholder="1404/01/01"
+            style={{ ...inputStyle, marginTop: 4 }}
+          />
         </label>
         <label style={{ fontSize: '13px', color: '#374151' }}>
           بررسی تا تاریخ
-          <input type="date" value={draft.toDate} onChange={(event) => setDraft((prev) => ({ ...prev, toDate: event.target.value }))} style={{ ...inputStyle, marginTop: 4 }} />
+          <ManualDateInput
+            value={draft.toDate}
+            onChange={(value) => setDraft((prev) => ({ ...prev, toDate: value }))}
+            placeholder="1404/12/29"
+            style={{ ...inputStyle, marginTop: 4 }}
+          />
         </label>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'end' }}>
           <button type="submit" style={{ ...minorButton, background: '#0f766e', color: 'white', borderColor: '#0f766e' }}>نمایش</button>
+          <button
+            type="button"
+            style={{ ...minorButton, background: '#10b981', color: 'white', borderColor: '#10b981' }}
+            onClick={exportExcel}
+            disabled={exporting || loading}
+          >
+            {exporting ? 'در حال تهیه خروجی...' : 'خروجی اکسل'}
+          </button>
           <button
             type="button"
             style={minorButton}
@@ -206,6 +307,49 @@ export default function AdminAutoReceiptApprovals() {
           <button type="button" onClick={() => setPage((current) => current + 1)} disabled={page >= totalPages || loading} style={minorButton}>بعدی</button>
         </div>
       )}
+
+      <div style={{ marginTop: 32 }}>
+        <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>نمونه فایل‌های آپلودشده غیر از پوز</h3>
+        <p style={{ margin: '0 0 12px', color: '#4b5563', fontSize: 13 }}>
+          از این به بعد مشخصات هر تصویر فیش غیر از پوز و نتیجه استخراج در جدول موقت ذخیره می‌شود. ۵۰ مورد آخر را اینجا ببینید تا بعداً محدودیت آپلود بر اساس فایل‌های واقعی تنظیم شود.
+        </p>
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+            <thead style={{ background: '#f3f4f6' }}>
+              <tr>
+                {['زمان آپلود', 'شماره پروانه', 'نوع', 'ابعاد', 'حجم', 'نتیجه', 'مبلغ', 'رسید', 'تاریخ', 'خوانده‌شده', 'جمع‌بندی'].map((title) => (
+                  <th key={title} style={thStyle}>{title}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {(samples?.rows || []).length === 0 ? (
+                <tr>
+                  <td colSpan={11} style={{ ...tdStyle, color: '#6b7280' }}>هنوز فایل غیر از پوزی ثبت نشده است</td>
+                </tr>
+              ) : samples.rows.map((row, index) => (
+                <tr key={row.id} style={{ background: index % 2 === 0 ? 'white' : '#f9fafb' }}>
+                  <td style={tdStyle}>{formatDateTime(row.createdAt)}</td>
+                  <td style={tdStyle}>{row.trackingNo || '-'}</td>
+                  <td style={tdStyle}>{(row.imageKind || '-').toUpperCase()}</td>
+                  <td style={tdStyle}>{row.width && row.height ? `${row.width}×${row.height}` : '-'}</td>
+                  <td style={tdStyle}>{fileSizeLabel(row.fileBytes)}</td>
+                  <td style={tdStyle}>{sampleStatus(row)}</td>
+                  <td style={tdStyle}>{yesNo(row.amountMatched)}</td>
+                  <td style={tdStyle}>{yesNo(row.receiptMatched)}</td>
+                  <td style={tdStyle}>{yesNo(row.dateMatched)}</td>
+                  <td style={{ ...tdStyle, whiteSpace: 'normal', minWidth: 180 }}>
+                    <div>مبلغ: {row.extractedAmounts || '-'}</div>
+                    <div>رسید: {row.extractedReceiptNos || '-'}</div>
+                    <div>تاریخ: {row.extractedPayDates || '-'}</div>
+                  </td>
+                  <td style={{ ...tdStyle, whiteSpace: 'normal', minWidth: 220 }}>{row.conclusion || '-'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   )
 }

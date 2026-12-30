@@ -6,6 +6,7 @@ import { ensureOfflinePayType } from '../lib/ensureOfflinePayType.js';
 import { initializeWorkflow } from './workflow.controller.js';
 import { markFacilitatedPaidAwaitingCompletion } from '../lib/facilitatedIssue.js';
 import { scheduleOfflineReceiptCheck } from '../lib/offlineReceiptCheck.js';
+import { recordNonPosReceiptUpload } from '../lib/nonPosReceiptSample.js';
 import { formatStoredPayDate } from '../lib/receiptMatch.js';
 
 const PAYABLE_REQUEST_STATUSES = ['Pending', 'AwaitingPayment'];
@@ -327,6 +328,21 @@ export async function createOfflinePayment(req, res, next) {
         await initializeWorkflow(requestId, submittedByUserId, pool, 'offline');
         scheduleReceiptCheck = true;
       }
+    }
+
+    if (value.payType !== 'پوز' && attachmentBinary) {
+      await recordNonPosReceiptUpload(pool, {
+        paymentId: r.recordset[0]?.Id,
+        requestId,
+        trackingNo: value.trackingNo,
+        userId,
+        buffer: attachmentBinary,
+        fileName: value.attachmentFileName,
+        contentType: value.attachmentContentType,
+        amount: value.amount,
+        receiptNo: value.receiptNo,
+        payDate: formatStoredPayDate(value.payDate)
+      });
     }
 
     if (scheduleReceiptCheck && value.payType !== 'پوز' && attachmentBinary) {
@@ -1179,6 +1195,7 @@ export async function verifyPayment(req, res, next) {
         refId: refId,
         amount: updatedPayment?.Amount,
         paymentId: paymentId,
+        requestId: updatedPayment?.RequestID || null,
         orderId: orderId,
         transactionDate: updatedPayment?.PaidAt || new Date().toISOString(),
         message: 'پرداخت با موفقیت تایید شد',

@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { paymentService } from '../services/paymentService';
 import { safeSessionStorage } from '../lib/safeStorage.js';
+import { api } from '../lib/api.js';
+import { completionPathForDraft } from '../lib/facilitatedRenewal.js';
 
 export default function PaymentCallback() {
   const location = useLocation();
@@ -92,7 +94,18 @@ export default function PaymentCallback() {
             renewalNotice = JSON.parse(safeSessionStorage.getItem('exploitationRenewalNotice') || 'null')
             if (renewalNotice) safeSessionStorage.removeItem('exploitationRenewalNotice')
           } catch {}
-          const licenseTrackingNo = renewalNotice?.trackingNo || orderId
+          let completionPath = null;
+          let paidTrackingNo = '';
+          if (verification.requestId) {
+            try {
+              const { data: draft } = await api.get(`/api/issue/facilitated/requests/${verification.requestId}`);
+              if (draft?.status === 'PaidAwaitingCompletion') {
+                completionPath = completionPathForDraft(draft);
+                if (completionPath) paidTrackingNo = draft.trackingNo;
+              }
+            } catch {}
+          }
+          const licenseTrackingNo = renewalNotice?.trackingNo || paidTrackingNo || orderId
           setStatus('success');
           setMessage(renewalNotice?.message || 'پرداخت با موفقیت انجام شد و پرونده جهت تایید ارجاع گردید');
           setPaymentDetails({
@@ -101,15 +114,18 @@ export default function PaymentCallback() {
             refId: verification.refId,
             trackingNumber: licenseTrackingNo,
             renewalNotice: renewalNotice?.message || '',
+            completionPath,
             date: new Date().toLocaleString('fa-IR')
           });
           // Note: server-side verification endpoint should update DB status.
           // We intentionally skip client-side status update by Id because we do not have paymentId here.
       
           // Redirect to inbox after a short delay
-          setTimeout(() => {
-            navigate('/workflow/inbox');
-          }, 3000);
+          if (!completionPath) {
+            setTimeout(() => {
+              navigate('/workflow/inbox');
+            }, 3000);
+          }
       
         } else {
           setStatus('error');
@@ -144,6 +160,9 @@ export default function PaymentCallback() {
           <div style={styles.successIcon}>✓</div>
           <h2 style={styles.successTitle}>پرداخت موفق</h2>
           <p style={styles.successMessage}>{paymentDetails.renewalNotice || 'پرداخت شما با موفقیت انجام شد'}</p>
+          {paymentDetails.completionPath && (
+            <p style={styles.successMessage}>اکنون اطلاعات و مدارک پرونده را تکمیل کنید تا برای تایید به کارشناس ارسال شود.</p>
+          )}
           {paymentDetails.renewalNotice && (
             <p style={styles.successMessage}>درخواست در مرحله اول گردش تأیید تمدید پروانه بهره‌برداری قرار گرفت.</p>
           )}
@@ -170,6 +189,14 @@ export default function PaymentCallback() {
           </div>
           
           <div style={styles.buttonContainer} className="no-print">
+            {paymentDetails.completionPath && (
+              <button
+                style={{ ...styles.printButton, backgroundColor: '#0284c7' }}
+                onClick={() => navigate(paymentDetails.completionPath)}
+              >
+                تکمیل پرونده
+              </button>
+            )}
             <button 
               style={styles.printButton}
               onClick={() => window.print()}

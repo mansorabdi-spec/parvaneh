@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams, Link } from 'react-router-dom';
 import { api, initAuthFromStorage, normalizedApiBaseUrl } from '../lib/api';
+import { isRenewalOperation, renewalCompletionPath } from '../lib/facilitatedRenewal.js'
 import { checkPermission, loadUserPermissions } from '../lib/permissions.js';
 import { computeInvoiceSecurityCode, INVOICE_SECURITY_FORMULA_STEPS } from '../lib/invoiceSecurityCode.js';
 import { paymentService } from '../services/paymentService';
@@ -602,7 +603,9 @@ export default function FinancialPayment() {
     console.log('🔍 Parsed storedOriginalAmount:', storedOriginalAmount, 'storedFinalAmount:', storedFinalAmount, 'hasDiscount:', hasDiscount)
     
     // Use FinalAmount if discount exists, otherwise recalculate from tariffs
-    let amount = hasDiscount ? storedFinalAmount : null
+    // Facilitated renewals charge exactly the amount quoted before payment.
+    const isFacilitatedRenewal = Boolean(requestDetails.IsFacilitated) && isRenewalOperation(requestDetails.OperationTypeName)
+    let amount = (hasDiscount || isFacilitatedRenewal) ? storedFinalAmount : null
     
     console.log('🔍 Amount to use (discount or null):', amount)
     
@@ -2534,7 +2537,12 @@ export default function FinancialPayment() {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => navigate(`${String(requestDetails.TrackingNo || '').startsWith('2') ? '/licenses/employment/issue' : '/licenses/activity/issue'}?edit=${requestDetails.RequestID}`)}
+              onClick={() => {
+                const kind = String(requestDetails.TrackingNo || '').startsWith('2') ? 'employment' : 'activity'
+                navigate(isRenewalOperation(requestDetails.OperationTypeName)
+                  ? renewalCompletionPath(kind, requestDetails.RequestID)
+                  : `/licenses/${kind}/issue?edit=${requestDetails.RequestID}`)
+              }}
             >
               تکمیل پرونده
             </button>

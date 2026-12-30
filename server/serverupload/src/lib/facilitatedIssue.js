@@ -1,7 +1,7 @@
 import { getPool, sql } from './db.js';
 import { scheduleOfflineReceiptCheck } from './offlineReceiptCheck.js';
 
-function httpError(status, message) {
+export function httpError(status, message) {
   const error = new Error(message);
   error.status = status;
   return error;
@@ -181,6 +181,32 @@ async function requireIssuanceLookups(pool, licenseTypeId, operationTypeId, lice
   }
 }
 
+export async function lookupNamedId(pool, categoryKey, name) {
+  const result = await pool.request()
+    .input('CategoryKey', sql.NVarChar(100), categoryKey)
+    .input('Name', sql.NVarChar(200), name)
+    .query(`
+      SELECT TOP 1 lv.Id
+      FROM LookupValue lv
+      INNER JOIN LookupCategory lc ON lc.Id = lv.CategoryId
+      WHERE lc.[Key] = @CategoryKey AND lv.Name = @Name AND lv.IsActive = 1
+    `);
+  if (result.recordset[0]?.Id) return result.recordset[0].Id;
+  const fallback = await pool.request()
+    .input('Name', sql.NVarChar(200), name)
+    .query('SELECT TOP 1 Id FROM LookupValue WHERE Name = @Name AND IsActive = 1');
+  return fallback.recordset[0]?.Id || null;
+}
+
+async function employmentIssuanceIds(pool, licenseTypeId, operationTypeId) {
+  const licenseId = Number(licenseTypeId) || await lookupNamedId(pool, 'LicenseType', 'اشتغال');
+  const operationId = Number(operationTypeId) || await lookupNamedId(pool, 'LicenseDocumentType', 'صدور');
+  if (!licenseId || !operationId) {
+    throw httpError(400, 'نوع پروانه اشتغال یا نوع عملیات صدور در سامانه تعریف نشده است');
+  }
+  return { licenseTypeId: licenseId, operationTypeId: operationId };
+}
+
 async function requireActivityCategory(pool, activityCategoryId) {
   const result = await pool.request()
     .input('Id', sql.Int, activityCategoryId)
@@ -246,13 +272,14 @@ function readPlate(body) {
 }
 
 async function findVehicleByPlate(pool, plate) {
-  const result = await pool.request()
+  const request = () => pool.request()
     .input('PlateTypeId', sql.Int, plate.plateTypeId)
     .input('PlateSerial2', sql.NVarChar(2), plate.plateSerial2)
     .input('PlateThreeDigits', sql.NVarChar(3), plate.plateThreeDigits)
     .input('PlateLetter', sql.NVarChar(3), plate.plateLetter)
-    .input('PlateRegion2', sql.NVarChar(2), plate.plateRegion2)
-    .query(`
+    .input('PlateRegion2', sql.NVarChar(2), plate.plateRegion2);
+
+  const vehicle = await request().query(`
       SELECT TOP 1 VehicleID, Capacity, ActivityCategoryId, VIN
       FROM Vehicles
       WHERE PlateTypeId = @PlateTypeId
@@ -261,7 +288,27 @@ async function findVehicleByPlate(pool, plate) {
         AND RTRIM(PlateLetter) = @PlateLetter
         AND RTRIM(PlateRegion2) = @PlateRegion2
     `);
-  return result.recordset[0] || null;
+  if (vehicle.recordset[0]) return vehicle.recordset[0];
+
+  await ensureFacilitatedSchema(pool);
+  const draft = await request().query(`
+      SELECT TOP 1
+        COALESCE(d.LinkedVehicleID, v.VehicleID) AS VehicleID,
+        COALESCE(d.LockedCapacityTon, d.CapacityTon, v.Capacity) AS Capacity,
+        COALESCE(d.ActivityCategoryId, v.ActivityCategoryId) AS ActivityCategoryId,
+        COALESCE(NULLIF(LTRIM(RTRIM(d.VIN)), N''), v.VIN) AS VIN
+      FROM RequestIssuanceDraft d
+      INNER JOIN VehicleRequests vr ON vr.RequestID = d.RequestID
+      LEFT JOIN Vehicles v ON v.VIN = d.VIN
+      WHERE d.PlateTypeId = @PlateTypeId
+        AND RTRIM(d.PlateSerial2) = @PlateSerial2
+        AND RTRIM(d.PlateThreeDigits) = @PlateThreeDigits
+        AND RTRIM(d.PlateLetter) = @PlateLetter
+        AND RTRIM(d.PlateRegion2) = @PlateRegion2
+        AND vr.Status NOT IN (N'Cancelled', N'Rejected', N'Revoked')
+      ORDER BY CASE WHEN d.LicenseKind = N'Activity' THEN 0 ELSE 1 END, d.CreatedAt DESC
+    `);
+  return draft.recordset[0] || null;
 }
 
 async function insertDormantSteps(tx, requestId, licenseKind) {
@@ -331,10 +378,11 @@ export async function assertFacilitatedVehicleMutation(pool, vehicle) {
   }
 }
 
-async function createRequestRecord(pool, spec) {
+export async function createRequestRecord(pool, spec) {
   const tx = new sql.Transaction(pool);
   await tx.begin();
   try {
+    if (spec.guard) await spec.guard(tx);
     const inserted = await new sql.Request(tx)
       .input('NationalCode', sql.NVarChar(20), spec.nationalCode)
       .input('CompanyNationalId', sql.NVarChar(100), spec.companyNationalId)
@@ -424,7 +472,7 @@ async function createRequestRecord(pool, spec) {
       }
     }
 
-    await insertDormantSteps(tx, requestId, spec.licenseKind);
+    await insertDormantSteps(tx, requestId, spec.flowKind || spec.licenseKind);
     await tx.commit();
     return requestId;
   } catch (error) {
@@ -568,24 +616,40 @@ export async function createFacilitatedActivityRequest(req, res, next) {
   }
 }
 
-export async function createFacilitatedEmploymentRequest(req, res, next) {
+export async function lookupFacilitatedEmploymentPlate(req, res, next) {
   try {
     const pool = await getPool();
     await requireEnabled(pool);
-
-    const nationalCode = String(req.body?.nationalCode || '').trim();
-    const activityCategoryId = Number(req.body?.activityCategoryId);
-    const licenseTypeId = Number(req.body?.licenseTypeId);
-    const operationTypeId = Number(req.body?.operationTypeId);
     const plate = readPlate(req.body);
-
-    if (!/^\d{10}$/.test(nationalCode)) return res.status(400).json({ message: 'کد ملی باید 10 رقم باشد' });
-    if (!activityCategoryId || !licenseTypeId || !operationTypeId) {
-      return res.status(400).json({ message: 'رسته فعالیت، نوع پروانه و نوع عملیات الزامی است' });
+    const vehicle = await findVehicleByPlate(pool, plate);
+    if (!vehicle) {
+      return res.json({
+        exists: false,
+        message: 'پلاک خودرو در سیستم موجود نیست'
+      });
     }
+    return res.json({
+      exists: true,
+      message: 'پلاک خودرو در سیستم موجود است',
+      vehicle: {
+        VehicleID: vehicle.VehicleID || null,
+        Capacity: vehicle.Capacity,
+        ActivityCategoryId: vehicle.ActivityCategoryId,
+        VIN: vehicle.VIN || null
+      }
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ message: error.message });
+    next(error);
+  }
+}
 
-    await requireIssuanceLookups(pool, licenseTypeId, operationTypeId, 'اشتغال');
-    const activityCode = await requireActivityCategory(pool, activityCategoryId);
+export async function quoteFacilitatedEmployment(req, res, next) {
+  try {
+    const pool = await getPool();
+    await requireEnabled(pool);
+    const plate = readPlate(req.body);
+    const { operationTypeId } = await employmentIssuanceIds(pool, req.body?.licenseTypeId, req.body?.operationTypeId);
     const vehicle = await findVehicleByPlate(pool, plate);
     if (!vehicle) return res.status(400).json({ message: 'پلاک وارد شده در سامانه ثبت نشده است' });
 
@@ -594,15 +658,72 @@ export async function createFacilitatedEmploymentRequest(req, res, next) {
       return res.status(400).json({ message: 'ظرفیت خودروی این پلاک در سامانه ثبت نشده و مبلغ قابل محاسبه نیست' });
     }
 
+    const tariff = await lookupTariff(pool, 'اشتغال', operationTypeId, capacityTon);
+    if (!tariff) return res.status(400).json({ message: 'تعرفه صدور پروانه اشتغال برای ظرفیت این خودرو یافت نشد' });
+
+    return res.json({
+      amount: Number(tariff.Amount) || 0,
+      capacityTon,
+      vehicleId: vehicle.VehicleID
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ message: error.message });
+    next(error);
+  }
+}
+
+export async function createFacilitatedEmploymentRequest(req, res, next) {
+  try {
+    const pool = await getPool();
+    await requireEnabled(pool);
+
+    const nationalCode = String(req.user?.nationalCode || req.body?.nationalCode || '').trim();
+    const ids = await employmentIssuanceIds(pool, req.body?.licenseTypeId, req.body?.operationTypeId);
+    const licenseTypeId = ids.licenseTypeId;
+    const operationTypeId = ids.operationTypeId;
+    const plate = readPlate(req.body);
+
+    if (!/^\d{10}$/.test(nationalCode)) return res.status(400).json({ message: 'کد ملی کاربر واردشده معتبر نیست' });
+
+    await requireIssuanceLookups(pool, licenseTypeId, operationTypeId, 'اشتغال');
+    const vehicle = await findVehicleByPlate(pool, plate);
+    if (!vehicle) return res.status(400).json({ message: 'پلاک وارد شده در سامانه ثبت نشده است' });
+
+    const activityCategoryId = Number(req.body?.activityCategoryId) || Number(vehicle.ActivityCategoryId);
+    if (!activityCategoryId) {
+      return res.status(400).json({ message: 'رسته فعالیت خودروی این پلاک در سامانه ثبت نشده است' });
+    }
+    const activityCode = await requireActivityCategory(pool, activityCategoryId);
+
+    const capacityTon = Number(vehicle.Capacity);
+    if (!Number.isFinite(capacityTon)) {
+      return res.status(400).json({ message: 'ظرفیت خودروی این پلاک در سامانه ثبت نشده و مبلغ قابل محاسبه نیست' });
+    }
+
     const duplicate = await pool.request()
-      .input('VehicleID', sql.BigInt, vehicle.VehicleID)
+      .input('VehicleID', sql.BigInt, vehicle.VehicleID || null)
       .input('LicenseTypeId', sql.Int, licenseTypeId)
+      .input('PlateTypeId', sql.Int, plate.plateTypeId)
+      .input('PlateSerial2', sql.NVarChar(2), plate.plateSerial2)
+      .input('PlateThreeDigits', sql.NVarChar(3), plate.plateThreeDigits)
+      .input('PlateLetter', sql.NVarChar(3), plate.plateLetter)
+      .input('PlateRegion2', sql.NVarChar(2), plate.plateRegion2)
       .query(`
-        SELECT TOP 1 TrackingNo, Status
-        FROM VehicleRequests
-        WHERE VehicleID = @VehicleID
-          AND LicenseTypeId = @LicenseTypeId
-          AND Status IN (N'Pending', N'InProgress', N'PaidAwaitingCompletion', N'AwaitingPayment')
+        SELECT TOP 1 vr.TrackingNo, vr.Status
+        FROM VehicleRequests vr
+        LEFT JOIN RequestIssuanceDraft d ON d.RequestID = vr.RequestID
+        WHERE vr.LicenseTypeId = @LicenseTypeId
+          AND vr.Status IN (N'Pending', N'InProgress', N'PaidAwaitingCompletion', N'AwaitingPayment')
+          AND (
+            (@VehicleID IS NOT NULL AND vr.VehicleID = @VehicleID)
+            OR (
+              d.PlateTypeId = @PlateTypeId
+              AND RTRIM(d.PlateSerial2) = @PlateSerial2
+              AND RTRIM(d.PlateThreeDigits) = @PlateThreeDigits
+              AND RTRIM(d.PlateLetter) = @PlateLetter
+              AND RTRIM(d.PlateRegion2) = @PlateRegion2
+            )
+          )
       `);
     if (duplicate.recordset[0]) {
       return res.status(400).json({
@@ -657,6 +778,7 @@ export async function createFacilitatedEmploymentRequest(req, res, next) {
     return res.status(201).json({
       requestId,
       trackingNo,
+      amount: Number(tariff.Amount) || 0,
       discountStatus: hasDiscountDocs ? 'Pending' : 'None',
       requiresDiscountApproval: hasDiscountDocs
     });
@@ -664,6 +786,18 @@ export async function createFacilitatedEmploymentRequest(req, res, next) {
     if (error.status) return res.status(error.status).json({ message: error.message });
     next(error);
   }
+}
+
+function isFacilitatedAdmin(user) {
+  const names = [user?.role, ...(Array.isArray(user?.roles) ? user.roles : [])];
+  return names.some((role) => {
+    const name = String(role || '').trim().toLowerCase();
+    return name === 'admin' || name === 'superadmin';
+  });
+}
+
+function isRenewalOperation(name) {
+  return String(name || '').includes('تمدید');
 }
 
 function draftDto(row) {
@@ -677,6 +811,8 @@ function draftDto(row) {
     ownershipType: row.OwnershipType,
     nationalCode: row.DraftNationalCode,
     companyNationalId: row.DraftCompanyNationalId,
+    firstName: row.OwnerFirstName || '',
+    lastName: row.OwnerLastName || '',
     vin: row.VIN,
     capacityTon: row.CapacityTon,
     activityCategoryId: row.ActivityCategoryId,
@@ -687,7 +823,8 @@ function draftDto(row) {
     plateRegion2: String(row.PlateRegion2 || '').trim(),
     linkedVehicleId: row.LinkedVehicleID,
     tariffLocked: row.TariffLocked === true || row.TariffLocked === 1,
-    trackingNo: row.TrackingNo
+    trackingNo: row.TrackingNo,
+    isRenewal: isRenewalOperation(row.OperationTypeName)
   };
 }
 
@@ -704,16 +841,19 @@ export async function getFacilitatedRequest(req, res, next) {
                d.LicenseKind, d.OwnershipType, d.NationalCode AS DraftNationalCode,
                d.CompanyNationalId AS DraftCompanyNationalId, d.VIN, d.CapacityTon,
                d.ActivityCategoryId, d.PlateTypeId, d.PlateSerial2, d.PlateThreeDigits,
-               d.PlateLetter, d.PlateRegion2, d.LinkedVehicleID, d.TariffLocked
+               d.PlateLetter, d.PlateRegion2, d.LinkedVehicleID, d.TariffLocked,
+               ownerU.FirstName AS OwnerFirstName, ownerU.LastName AS OwnerLastName,
+               ot.Name AS OperationTypeName
         FROM VehicleRequests r
         INNER JOIN RequestIssuanceDraft d ON d.RequestID = r.RequestID
+        LEFT JOIN LookupValue ot ON ot.Id = r.OperationTypeId
+        LEFT JOIN Users ownerU ON ownerU.NationalCode = d.NationalCode
         WHERE r.RequestID = @RequestID AND r.IsFacilitated = 1
       `);
     const row = result.recordset[0];
     if (!row) return res.status(404).json({ message: 'پرونده تسهیل‌شده یافت نشد' });
     const isOwner = Number(row.SubmittedByUserId) === Number(req.user?.id);
-    const isAdmin = req.user?.role === 'Admin' || (req.user?.roles || []).includes('Admin');
-    if (!isOwner && !isAdmin) return res.status(403).json({ message: 'دسترسی به این پرونده ندارید' });
+    if (!isOwner && !isFacilitatedAdmin(req.user)) return res.status(403).json({ message: 'دسترسی به این پرونده ندارید' });
     return res.json(draftDto(row));
   } catch (error) {
     next(error);
@@ -750,16 +890,24 @@ export async function submitFacilitatedRequest(req, res, next) {
         SELECT r.RequestID, r.Status, r.CompletionStatus, r.SubmittedByUserId, r.VehicleID, r.TrackingNo,
                d.LicenseKind, d.OwnershipType, d.NationalCode AS DraftNationalCode,
                d.CompanyNationalId AS DraftCompanyNationalId, d.VIN, d.CapacityTon,
-               d.ActivityCategoryId, d.LinkedVehicleID
+               d.ActivityCategoryId, d.LinkedVehicleID,
+               r.NationalCode AS RequestNationalCode, r.CompanyNationalId AS RequestCompanyNationalId,
+               ot.Name AS OperationTypeName
         FROM VehicleRequests r
         INNER JOIN RequestIssuanceDraft d ON d.RequestID = r.RequestID
+        LEFT JOIN LookupValue ot ON ot.Id = r.OperationTypeId
         WHERE r.RequestID = @RequestID AND r.IsFacilitated = 1
       `);
     const row = loaded.recordset[0];
     if (!row) return res.status(404).json({ message: 'پرونده تسهیل‌شده یافت نشد' });
+    const isRenewal = isRenewalOperation(row.OperationTypeName);
+    const finalDescription = isRenewal ? String(req.body?.finalDescription || '').trim() : '';
+    if (finalDescription.length > 2000) {
+      return res.status(400).json({ message: 'توضیحات نباید بیشتر از 2000 کاراکتر باشد' });
+    }
 
     const isOwner = Number(row.SubmittedByUserId) === Number(req.user?.id);
-    const isAdmin = req.user?.role === 'Admin' || (req.user?.roles || []).includes('Admin');
+    const isAdmin = isFacilitatedAdmin(req.user);
     if (!isOwner && !isAdmin) return res.status(403).json({ message: 'دسترسی به این پرونده ندارید' });
     if (row.CompletionStatus === 'Submitted') {
       return res.status(400).json({ message: 'این پرونده قبلاً برای بررسی ارسال شده است' });
@@ -773,9 +921,14 @@ export async function submitFacilitatedRequest(req, res, next) {
     let companyNationalId = null;
 
     if (row.LicenseKind === 'Activity') {
-      const vehicle = await pool.request()
-        .input('VIN', sql.NVarChar(50), row.VIN)
-        .query('SELECT TOP 1 VehicleID, Capacity, ActivityCategoryId FROM Vehicles WHERE VIN = @VIN');
+      // A renewal stays on the vehicle of the license being renewed.
+      const vehicle = isRenewal
+        ? await pool.request()
+          .input('VehicleID', sql.BigInt, vehicleId)
+          .query('SELECT TOP 1 VehicleID, Capacity, ActivityCategoryId FROM Vehicles WHERE VehicleID = @VehicleID')
+        : await pool.request()
+          .input('VIN', sql.NVarChar(50), row.VIN)
+          .query('SELECT TOP 1 VehicleID, Capacity, ActivityCategoryId FROM Vehicles WHERE VIN = @VIN');
       if (!vehicle.recordset[0]) {
         return res.status(400).json({ message: 'مشخصات خودرو هنوز کامل ذخیره نشده است' });
       }
@@ -876,14 +1029,16 @@ export async function submitFacilitatedRequest(req, res, next) {
     await pool.request()
       .input('RequestID', sql.BigInt, requestId)
       .input('VehicleID', sql.BigInt, vehicleId)
-      .input('NationalCode', sql.NVarChar(20), nationalCode)
-      .input('CompanyNationalId', sql.NVarChar(100), companyNationalId)
+      .input('NationalCode', sql.NVarChar(20), isRenewal ? (row.RequestNationalCode || null) : nationalCode)
+      .input('CompanyNationalId', sql.NVarChar(100), isRenewal ? (row.RequestCompanyNationalId || null) : companyNationalId)
+      .input('FinalDescription', sql.NVarChar(2000), finalDescription || null)
       .input('CurrentStepOrder', sql.Int, target.StepOrder)
       .query(`
         UPDATE VehicleRequests
         SET VehicleID = @VehicleID,
             NationalCode = @NationalCode,
             CompanyNationalId = @CompanyNationalId,
+            FinalDescription = COALESCE(@FinalDescription, FinalDescription),
             Status = N'InProgress',
             CompletionStatus = N'Submitted',
             CurrentStepOrder = @CurrentStepOrder
@@ -918,6 +1073,36 @@ export async function submitFacilitatedRequest(req, res, next) {
     if (error.status) return res.status(error.status).json({ message: error.message });
     next(error);
   }
+}
+
+// A second renewal on the same tracking number would take over payments,
+// because payment lookup by tracking number picks the newest request.
+export async function findOpenFacilitatedRenewal(pool, trackingNo) {
+  if (!trackingNo) return null;
+  await ensureFacilitatedSchema(pool);
+  const result = await pool.request()
+    .input('TrackingNo', sql.NVarChar(30), String(trackingNo))
+    .query(`
+      SELECT TOP 1 r.RequestID, r.Status, r.TrackingNo
+      FROM VehicleRequests r
+      INNER JOIN LookupValue ot ON ot.Id = r.OperationTypeId
+      WHERE r.TrackingNo = @TrackingNo
+        AND r.IsFacilitated = 1
+        AND ot.Name LIKE N'%تمدید%'
+        AND r.Status IN (N'Pending', N'AwaitingPayment', N'PaidAwaitingCompletion', N'InProgress')
+      ORDER BY r.RequestID DESC
+    `);
+  return result.recordset[0] || null;
+}
+
+// Facilitated renewals are charged the amount quoted when they were created.
+export async function usesStoredRenewalAmount(pool, row) {
+  if (!(Number(row?.FinalAmount) > 0) || !isRenewalOperation(row.OperationTypeName)) return false;
+  await ensureFacilitatedSchema(pool);
+  const result = await pool.request()
+    .input('RequestID', sql.BigInt, row.RequestID)
+    .query('SELECT IsFacilitated FROM VehicleRequests WHERE RequestID = @RequestID');
+  return Boolean(result.recordset[0]?.IsFacilitated);
 }
 
 export async function markFacilitatedPaidAwaitingCompletion(pool, requestId, userId) {

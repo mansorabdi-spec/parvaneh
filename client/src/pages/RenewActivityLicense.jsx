@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams, useLocation } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { loadRenewalForCompletion, submitRenewalForReview } from '../lib/facilitatedRenewal.js'
 import ManualDateInput from '../components/ManualDateInput'
 
-export default function RenewActivityLicense({ user }) {
+export default function RenewActivityLicense({ user, facilitatedCompletion = false }) {
   const navigate = useNavigate()
   const { requestId } = useParams()
   const location = useLocation()
@@ -16,12 +17,14 @@ export default function RenewActivityLicense({ user }) {
   const [doneMessage, setDoneMessage] = useState('')
   const [isEditMode, setIsEditMode] = useState(false)
   const [loadingEditData, setLoadingEditData] = useState(false)
+  const [completionError, setCompletionError] = useState('')
+  const [caseRegistrarCode, setCaseRegistrarCode] = useState('')
   // Personal state
   const [personal, setPersonal] = useState({
     firstName: '',
     lastName: '',
     fatherName: '',
-    nationalCode: (user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''),
+    nationalCode: (facilitatedCompletion || user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''),
     idSerial: '',
     birthProvinceId: '',
     birthCityId: '',
@@ -73,7 +76,7 @@ export default function RenewActivityLicense({ user }) {
   // Start step
   const [start, setStart] = useState({
     nationality: 'ایران',
-    nationalCode: (user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''),
+    nationalCode: (facilitatedCompletion || user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''),
     vin: '',
     consent: true
   })
@@ -310,7 +313,12 @@ export default function RenewActivityLicense({ user }) {
   const loadRequestForEdit = async (reqId) => {
     try {
       console.log('✏️ Edit mode - Loading request for edit:', reqId)
+      const draft = facilitatedCompletion ? await loadRenewalForCompletion(reqId) : null
       const { data } = await api.get(`/api/workflow/requests/${reqId}`)
+      if (draft) {
+        setCaseRegistrarCode(String(data.vehicle?.RegistrarNationalCode || '').trim())
+        setStart(s => ({ ...s, nationalCode: draft.companyNationalId || draft.nationalCode || '' }))
+      }
       console.log('📦 Full API Response:', data)
       console.log('📋 Request info:', data.request)
       console.log('👤 Person:', data.person)
@@ -324,7 +332,7 @@ export default function RenewActivityLicense({ user }) {
 
       const licenseTypeIdValue = data.request?.licenseTypeId ?? data.LicenseTypeId
       const licenseTypeName = data.request?.licenseTypeName || data.LicenseTypeName || ''
-      const ownershipTypeValue = data.request?.ownershipType || data.OwnershipType
+      const ownershipTypeValue = draft?.ownershipType || data.request?.ownershipType || data.OwnershipType
         || ((Number(licenseTypeIdValue) === 137 || String(licenseTypeName).includes('حقوقی'))
           ? 'حقوقی'
           : (licenseTypeIdValue ? 'حقیقی' : ''))
@@ -552,7 +560,8 @@ export default function RenewActivityLicense({ user }) {
       setLoadingEditData(false)
     } catch (error) {
       console.error('❌ Error loading request for edit:', error)
-      alert('خطا در بارگذاری اطلاعات پرونده')
+      if (facilitatedCompletion) setCompletionError(error?.response?.data?.message || error.message || 'خطا در بارگذاری اطلاعات پرونده')
+      else alert('خطا در بارگذاری اطلاعات پرونده')
       setLoadingEditData(false)
     }
   }
@@ -891,7 +900,7 @@ export default function RenewActivityLicense({ user }) {
     { key: 'docs', title: 'ثبت مستندات فرد' },
     { key: 'vehicle', title: 'ثبت مشخصات خودرو' },
     { key: 'vehdocs', title: 'ثبت مستندات خودرو' },
-    { key: 'discounts', title: 'پیوست تخفیفات' },
+    ...(facilitatedCompletion ? [] : [{ key: 'discounts', title: 'پیوست تخفیفات' }]),
     { key: 'finish', title: 'تکمیل عملیات' }
   ]
 
@@ -984,6 +993,7 @@ export default function RenewActivityLicense({ user }) {
       // For legal entities, use company's NationalId as registrar
       registrarNationalCode = companyInfo.nationalId || start.nationalCode
     }
+    if (facilitatedCompletion && caseRegistrarCode) registrarNationalCode = caseRegistrarCode
     
     const payload = {
       ...vehicle,
@@ -1130,7 +1140,7 @@ export default function RenewActivityLicense({ user }) {
           console.log('ℹ️ No existing company found for this user, fields will be empty for manual entry')
           // Keep companyInfo empty so user can enter new company information
         }
-      } else {
+      } else if (!facilitatedCompletion) {
         // For individuals (حقیقی), try recover existing personal by national code
         try {
           const { data } = await api.get(`/api/issue/personal/${start.nationalCode}`)
@@ -1323,8 +1333,28 @@ export default function RenewActivityLicense({ user }) {
     }
   }
   
+  const handleSubmitForReview = async () => {
+    if (isSubmitting) return
+    if (finalDesc.length > 2000) {
+      alert('توضیحات نباید بیشتر از 2000 کاراکتر باشد')
+      return
+    }
+    setIsSubmitting(true)
+    try {
+      alert(await submitRenewalForReview(requestId, finalDesc))
+      navigate('/workflow/inbox')
+    } catch (error) {
+      alert(error?.response?.data?.message || 'ارسال پرونده انجام نشد')
+      setIsSubmitting(false)
+    }
+  }
+
   // Save changes handler for edit mode (renewal)
   const handleSaveChanges = async () => {
+    if (facilitatedCompletion) {
+      await handleSubmitForReview()
+      return
+    }
     if (!requestId) {
       alert('شناسه درخواست یافت نشد')
       return
@@ -1908,7 +1938,7 @@ export default function RenewActivityLicense({ user }) {
                 <label>نام پدر</label>
                 <input value={personal.fatherName} onChange={e => setPersonal(p => ({ ...p, fatherName: e.target.value }))} placeholder="" />
                 <label>کد ملی</label>
-                <input value={personal.nationalCode || ((user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''))} readOnly placeholder="" disabled />
+                <input value={personal.nationalCode || ((facilitatedCompletion || user?.Role === 'کارگزار (بهره بردار)' || user?.role === 'کارگزار (بهره بردار)') ? '' : (user?.nationalCode || ''))} readOnly placeholder="" disabled />
 
                 <label> شماره شناسنامه</label>
                 <input value={personal.idSerial} onChange={e => setPersonal(p => ({ ...p, idSerial: e.target.value }))} placeholder="" />
@@ -2325,7 +2355,8 @@ export default function RenewActivityLicense({ user }) {
 
             <label>ظرفیت (تن)</label>
             <input 
-              value={vehicle.capacity} 
+              value={vehicle.capacity}
+              disabled={facilitatedCompletion} 
               onChange={e => {
                 const value = e.target.value;
                 // Allow empty, numbers, and decimal point
@@ -2391,7 +2422,7 @@ export default function RenewActivityLicense({ user }) {
             {vehTriedNext && !vehicle.bodyColor?.trim() && <div className="error-text">رنگ بدنه باید خالی نباشد</div>}
 
             <label>رسته فعالیت</label>
-            <select value={String(vehicle.activityCategoryId || '')} onChange={e => setVehicle(v => ({ ...v, activityCategoryId: e.target.value }))}>
+            <select value={String(vehicle.activityCategoryId || '')} disabled={facilitatedCompletion} onChange={e => setVehicle(v => ({ ...v, activityCategoryId: e.target.value }))}>
               <option value="">انتخاب کنید...</option>
               {vehicle.activityCategoryId && !lkActivityCats.some(x => String(x.Id ?? x.ID) === String(vehicle.activityCategoryId)) && (
                 <option value={String(vehicle.activityCategoryId)}>{vehicle.activityCategoryName || vehicle.activityCategoryId}</option>
@@ -2677,7 +2708,7 @@ export default function RenewActivityLicense({ user }) {
                     )}
                     
                     {/* Payment Information Section - Editable in Edit Mode */}
-                    {isEditMode && (
+                    {isEditMode && !facilitatedCompletion && (
                       <>
                         <div style={{ gridColumn:'1 / -1', marginTop:16 }}>
                           <h4 style={{ margin:'0 0 12px 0', padding:'8px 12px', background:'#e0f2fe', borderRadius:6, fontSize:16 }}>
@@ -2766,7 +2797,7 @@ export default function RenewActivityLicense({ user }) {
                     
                     <div style={{ gridColumn:'span 8', display:'flex', justifyContent:'flex-end' }}>
                       <p style={{ color: '#666', fontSize: '0.9em' }}>
-                        {isEditMode ? 'برای ذخیره تغییرات، از دکمه «ذخیره تغییرات» در پایین صفحه استفاده کنید.' : 'برای ثبت نهایی، از دکمه «ثبت نهایی» در پایین صفحه استفاده کنید.'}
+                        {facilitatedCompletion ? 'با زدن دکمه «ارسال جهت بررسی» پرونده برای تایید به کارشناس مربوطه ارسال می‌شود.' : isEditMode ? 'برای ذخیره تغییرات، از دکمه «ذخیره تغییرات» در پایین صفحه استفاده کنید.' : 'برای ثبت نهایی، از دکمه «ثبت نهایی» در پایین صفحه استفاده کنید.'}
                       </p>
                     </div>
                   </>
@@ -2793,10 +2824,24 @@ export default function RenewActivityLicense({ user }) {
     )
   }
 
+  if (completionError) {
+    return (
+      <div className="card" dir="rtl">
+        <p role="alert">{completionError}</p>
+        <button type="button" onClick={() => navigate('/')}>بازگشت به صفحه اصلی</button>
+      </div>
+    )
+  }
+
   return (
     <div className="card" dir="rtl">
-      <h2>{isEditMode ? '✏️ ویرایش درخواست' : 'صدور پروانه - ویزارد چند مرحله‌ای'}</h2>
-      {isEditMode && (
+      <h2>{facilitatedCompletion ? 'تکمیل پرونده تمدید تسهیل‌شده پروانه فعالیت' : isEditMode ? '✏️ ویرایش درخواست' : 'صدور پروانه - ویزارد چند مرحله‌ای'}</h2>
+      {facilitatedCompletion && (
+        <div style={{ padding: '12px', background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: '8px', marginBottom: '16px', fontSize: '14px' }}>
+          پرداخت پروانه {editModeTrackingNo} ثبت شده است. اطلاعات و مدارک را تکمیل کنید و در مرحله آخر پرونده را جهت بررسی ارسال کنید. ظرفیت و رسته فعالیت به دلیل محاسبه مبلغ قابل تغییر نیست.
+        </div>
+      )}
+      {isEditMode && !facilitatedCompletion && (
         <div style={{ 
           padding: '12px', 
           background: '#fef3c7', 
@@ -2827,10 +2872,10 @@ export default function RenewActivityLicense({ user }) {
                 <button 
                   className="primary" 
                   onClick={handleSaveChanges}
-                  disabled={!vehicleId}
+                  disabled={!vehicleId || (facilitatedCompletion && isSubmitting)}
                   style={{ background: '#059669', borderColor: '#059669' }}
                 >
-                  💾 ذخیره تغییرات
+                  {facilitatedCompletion ? (isSubmitting ? 'در حال ارسال...' : 'ارسال جهت بررسی') : '💾 ذخیره تغییرات'}
                 </button>
               ) : (
                 <button 

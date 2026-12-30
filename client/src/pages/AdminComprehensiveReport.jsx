@@ -5,6 +5,7 @@ const emptyFilters = {
   licenseTypeId: '',
   operationTypeId: '',
   status: '',
+  paymentType: '',
   dateFrom: '',
   dateTo: '',
   search: ''
@@ -198,6 +199,14 @@ export default function AdminComprehensiveReport() {
         <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })} style={inputStyle}>
           <option value="">همه وضعیت‌ها</option>
           {(meta.statuses || []).map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+        </select>
+        <select value={filters.paymentType} onChange={(e) => setFilters({ ...filters, paymentType: e.target.value })} style={inputStyle}>
+          <option value="">همه انواع پرداخت</option>
+          <option value="online">آنلاین (درگاه اینترنتی)</option>
+          <option value="pos">پوز</option>
+          <option value="nonpos">غیر از پوز</option>
+          <option value="pcposkiosk">Pc Pos کیوسک</option>
+          <option value="pcpos">Pc Pos</option>
         </select>
         <input value={filters.dateFrom} onChange={(e) => setFilters({ ...filters, dateFrom: e.target.value })} placeholder="از تاریخ (1404/01/01)" style={inputStyle} />
         <input value={filters.dateTo} onChange={(e) => setFilters({ ...filters, dateTo: e.target.value })} placeholder="تا تاریخ (1404/12/29)" style={inputStyle} />

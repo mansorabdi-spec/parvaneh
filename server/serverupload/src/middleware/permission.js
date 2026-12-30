@@ -1,5 +1,10 @@
 import { sql, getPool } from '../lib/db.js';
 
+function isPrivilegedAdminRole(roleName) {
+  const name = String(roleName || '').trim().toLowerCase();
+  return name === 'admin' || name === 'superadmin';
+}
+
 /**
  * Role that should be authorized for this request.
  * switch-role stores the selected role on the JWT (req.user.role).
@@ -56,6 +61,9 @@ export function requirePermission(permissionKey, action = 'view') {
       }
 
       const userRole = acting.roleName;
+      if (isPrivilegedAdminRole(userRole)) {
+        return next();
+      }
 
       // Check if user has the required permission
       const permissionResult = await pool.request()
@@ -122,6 +130,9 @@ export function requireAnyPermission(permissions) {
       }
 
       const userRole = acting.roleName;
+      if (isPrivilegedAdminRole(userRole)) {
+        return next();
+      }
 
       // Check each permission
       for (const perm of permissions) {

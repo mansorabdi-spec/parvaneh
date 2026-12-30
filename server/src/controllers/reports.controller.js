@@ -5,7 +5,11 @@ import {
   buildExcelXml,
   statusLabel
 } from '../lib/comprehensiveReport.js';
-import { queryAutoReceiptApprovals } from '../lib/autoReceiptApprovalReport.js';
+import {
+  queryAutoReceiptApprovals,
+  AUTO_RECEIPT_EXPORT_FIELDS
+} from '../lib/autoReceiptApprovalReport.js';
+import { listNonPosReceiptSamples } from '../lib/nonPosReceiptSample.js';
 
 // Get all activity license reports (vehicles with person and contact info)
 export async function getActivityLicenseReports(req, res, next) {
@@ -168,10 +172,18 @@ export async function getComprehensiveReportMeta(req, res, next) {
       ...getFieldCatalog(),
       licenseTypes: (licenseTypes.recordset || []).map((row) => ({ id: row.Id, name: row.Name })),
       operationTypes: (operationTypes.recordset || []).map((row) => ({ id: row.Id, name: row.Name })),
-      statuses: (statuses.recordset || []).map((row) => ({
-        value: row.Status,
-        label: statusLabel(row.Status)
-      }))
+      statuses: (() => {
+        const rows = [...(statuses.recordset || [])];
+        if (!rows.some((row) => row.Status === 'PaidAwaitingCompletion')) {
+          rows.push({ Status: 'PaidAwaitingCompletion' });
+        }
+        return rows
+          .sort((a, b) => String(a.Status).localeCompare(String(b.Status)))
+          .map((row) => ({
+            value: row.Status,
+            label: statusLabel(row.Status)
+          }));
+      })()
     });
   } catch (e) {
     next(e);
@@ -205,6 +217,31 @@ export async function getAutoReceiptApprovals(req, res, next) {
     const pool = await getPool();
     const result = await queryAutoReceiptApprovals(pool, req.query || {});
     res.json(result);
+  } catch (e) {
+    if (e.statusCode) return res.status(e.statusCode).json({ message: e.message });
+    next(e);
+  }
+}
+
+export async function getNonPosReceiptSamples(req, res, next) {
+  try {
+    const pool = await getPool();
+    res.json(await listNonPosReceiptSamples(pool, req.query || {}));
+  } catch (e) {
+    next(e);
+  }
+}
+
+export async function exportAutoReceiptApprovals(req, res, next) {
+  try {
+    const pool = await getPool();
+    const result = await queryAutoReceiptApprovals(pool, req.query || {}, { forExport: true });
+    const xml = buildExcelXml(AUTO_RECEIPT_EXPORT_FIELDS, result.rows, 'تایید خودکار فیش');
+    const filename = encodeURIComponent(`تایید_خودکار_فیش_${new Date().toISOString().slice(0, 10)}.xls`);
+    res.setHeader('Content-Type', 'application/vnd.ms-excel; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="auto-receipt-approvals.xls"; filename*=UTF-8''${filename}`);
+    if (result.truncated) res.setHeader('X-Export-Truncated', '1');
+    res.send(xml);
   } catch (e) {
     if (e.statusCode) return res.status(e.statusCode).json({ message: e.message });
     next(e);

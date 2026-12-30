@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { isRenewalOperation, renewalCompletionPath } from '../lib/facilitatedRenewal.js'
 import { getDaysUntilShamsiExpiry } from '../lib/shamsiDays.js'
 import { DEFAULT_RENEWAL_WINDOW_DAYS, loadRenewalWindowDays } from '../lib/renewalWindow.js'
 import { isAdminRoleName } from '../lib/roleVisibility.js'
@@ -44,6 +45,9 @@ function canManagePaidCompletion(user) {
 function editPathForTask(task) {
   const { isExploitation, isEmployment } = classifyLicenseTask(task)
   if (isExploitation) return `/licenses/exploitation/issue?edit=${task.RequestID}`
+  if (task.RequestStatus === 'PaidAwaitingCompletion' && isRenewalOperation(task.OperationTypeName)) {
+    return renewalCompletionPath(isEmployment ? 'employment' : 'activity', task.RequestID)
+  }
   if (isEmployment) return `/licenses/employment/issue?edit=${task.RequestID}`
   return `/licenses/activity/issue?edit=${task.RequestID}`
 }
@@ -88,6 +92,7 @@ export default function UserInbox({ user }) {
   const loadInbox = async () => {
     try {
       setLoading(true)
+      setError('')
       const { data } = await api.get('/api/workflow/my-inbox')
       setTasks(data)
       setError('')
@@ -390,7 +395,7 @@ export default function UserInbox({ user }) {
       'UnderReview': { label: 'در حال بررسی مجدد', color: '#0891b2' },
       'NotStarted': { label: 'شروع نشده', color: '#71717a' },
       'Waiting': { label: 'در انتظار', color: '#fb923c' },
-      'PaidAwaitingCompletion': { label: 'پرداخت‌شده، در انتظار تکمیل', color: '#0ea5e9' }
+      'PaidAwaitingCompletion': { label: 'در انتظار تکمیل', color: '#0ea5e9' }
     }
     const s = statusMap[status] || { label: status, color: '#6b7280' }
     return (
@@ -415,7 +420,10 @@ export default function UserInbox({ user }) {
 
   if (error) return (
     <div style={{ padding: '20px' }}>
-      <div className="box" style={{ color: '#ef4444' }}>{error}</div>
+      <div className="box" style={{ color: '#ef4444' }}>
+        {error}
+        <button type="button" onClick={loadInbox} style={{ marginRight: 12, padding: '6px 16px', cursor: 'pointer' }}>تلاش دوباره</button>
+      </div>
     </div>
   )
 
@@ -708,7 +716,7 @@ export default function UserInbox({ user }) {
                     <option value="Approved">تایید شده</option>
                     <option value="Rejected">رد شده</option>
                     <option value="AwaitingPayment">در انتظار پرداخت</option>
-                    <option value="PaidAwaitingCompletion">پرداخت‌شده، در انتظار تکمیل</option>
+                    <option value="PaidAwaitingCompletion">در انتظار تکمیل</option>
                     <option value="Completed">تکمیل شده</option>
                   </select>
                 </td>
@@ -1068,6 +1076,7 @@ export default function UserInbox({ user }) {
                             )
                           })()
                         )}
+                        {/* Renew, cancel and change are only for approved licenses, for every license type */}
                         {isMyRequest && canPrint && task.ExpiryDate && (
                           <>
                             {(() => {
@@ -1116,51 +1125,13 @@ export default function UserInbox({ user }) {
                                       fontSize: '13px',
                                       fontWeight: 'bold'
                                     }}
-                                    title="درخواست تغییر پروانه فعالیت"
+                                    title={isEmploymentLicense ? 'درخواست تغییر پروانه اشتغال' : isExploitationLicense ? 'درخواست تغییر پروانه بهره‌برداری' : 'درخواست تغییر پروانه فعالیت'}
                                   >
                                     📝 تغییر
                                   </button>
                                 </>
                               )
                             })()}
-                          </>
-                        )}
-                        {/* Renewal and Change buttons for Employment License - always available for my requests */}
-                        {isMyRequest && isEmploymentLicense && !canPrint && (
-                          <>
-                            <button
-                              onClick={() => handleRenewLicense(task)}
-                              style={{
-                                padding: '6px 16px',
-                                background: '#059669',
-                                color: 'white',
-                                border: 'none',
-                                borderRadius: '6px',
-                                cursor: 'pointer',
-                                fontSize: '13px',
-                                fontWeight: 'bold'
-                              }}
-                              title="تمدید پروانه اشتغال"
-                            >
-                              🔄 تمدید
-                            </button>
-                            {cancelButton(task)}
-                            <button
-                              onClick={() => handleChangeLicense(task)}
-                              style={{
-                                padding: '6px 16px',
-                                background: '#f59e0b',
-                                color: 'white',
-                                border: 'none',
-                                borderRadius: '6px',
-                                cursor: 'pointer',
-                                fontSize: '13px',
-                                fontWeight: 'bold'
-                              }}
-                              title="درخواست تغییر پروانه اشتغال"
-                            >
-                              📝 تغییر
-                            </button>
                           </>
                         )}
                         <button

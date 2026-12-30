@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { api, normalizedApiBaseUrl } from '../lib/api.js'
+import { isRenewalOperation, renewalCompletionPath } from '../lib/facilitatedRenewal.js'
 import { isAdminRoleName, viewerIsSuperAdminOnly } from '../lib/roleVisibility.js'
 import { safeLocalStorage } from '../lib/safeStorage.js'
 
@@ -303,7 +304,7 @@ export default function WorkflowRequestDetail() {
       'Rejected': { label: 'رد شده', color: '#ef4444' },
       'Skipped': { label: 'رد شده', color: '#6b7280' },
       'InProgress': { label: 'در حال بررسی', color: '#3b82f6' },
-      'PaidAwaitingCompletion': { label: 'پرداخت‌شده، در انتظار تکمیل', color: '#0ea5e9' }
+      'PaidAwaitingCompletion': { label: 'در انتظار تکمیل', color: '#0ea5e9' }
     }
     const s = statusMap[status] || { label: status, color: '#6b7280' }
     return (
@@ -397,6 +398,10 @@ export default function WorkflowRequestDetail() {
           onClick={() => {
             const tracking = String(request.trackingNo || '')
             const typeId = Number(request.licenseTypeId)
+            if (typeId !== 68 && !tracking.startsWith('11') && isRenewalOperation(request.operationTypeName)) {
+              navigate(renewalCompletionPath(typeId === 67 || tracking.startsWith('2') ? 'employment' : 'activity', request.requestId))
+              return
+            }
             const path = typeId === 68 || tracking.startsWith('11')
               ? `/licenses/exploitation/issue?edit=${request.requestId}`
               : typeId === 67 || tracking.startsWith('2')
@@ -1516,7 +1521,7 @@ export default function WorkflowRequestDetail() {
                   <td style={{ padding: '12px', textAlign: 'center' }}>{getStatusBadge(step.Status)}</td>
                   <td style={{ padding: '12px', textAlign: 'center' }}>{step.DecidedByUserName || '-'}</td>
                   <td style={{ padding: '12px', textAlign: 'center', fontSize: '13px' }}>{formatDate(step.DecidedAt)}</td>
-                  <td style={{ padding: '12px', textAlign: 'center', fontSize: '13px', color: '#6b7280' }}>
+                  <td style={{ padding: '12px', textAlign: 'center', fontSize: '13px', color: '#6b7280', whiteSpace: 'pre-wrap' }}>
                     {step.Notes || '-'}
                   </td>
                 </tr>
@@ -1572,7 +1577,7 @@ export default function WorkflowRequestDetail() {
                       {h.ActionByRole && !isAdminRoleName(h.ActionByRole) && ` (${h.ActionByRole})`}
                     </div>
                     {h.Notes && (
-                      <div style={{ fontSize: '13px', color: '#374151', marginTop: '8px', padding: '8px', background: '#f9fafb', borderRadius: '4px' }}>
+                      <div style={{ fontSize: '13px', color: '#374151', marginTop: '8px', padding: '8px', background: '#f9fafb', borderRadius: '4px', whiteSpace: 'pre-wrap' }}>
                         {h.Notes}
                       </div>
                     )}
